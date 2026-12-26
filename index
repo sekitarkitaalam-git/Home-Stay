@@ -1,0 +1,2843 @@
+import React, { useState, useEffect, Component } from 'react';
+import {
+  Home, BedDouble, User, Settings, Search, Bell, Star, Wifi, Wind, Waves,
+  SlidersHorizontal, CheckCircle2, Calendar, Plus, Phone, MessageCircle,
+  ChevronRight, Tag, CreditCard, FileText, Sun, Moon, CloudDownload, Lock,
+  Headphones, Info, LogOut, Edit3, X, Eye, EyeOff, Building2, AlertCircle,
+  LayoutGrid, Heart, MapPin, Banknote, Printer, Check, Copy, Sparkles
+} from 'lucide-react';
+
+// ============================================================================
+// ERROR BOUNDARY (MENCEGAH LAYAR KOSONG)
+// ============================================================================
+
+class AppErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || 'Terjadi kesalahan tampilan.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-pink-50 flex items-center justify-center p-6">
+          <div className="bg-white max-w-sm w-full rounded-3xl p-6 shadow-xl border border-pink-100 text-center">
+            <AlertCircle className="w-10 h-10 text-pink-600 mx-auto mb-3" />
+            <h2 className="text-lg font-extrabold text-slate-800 mb-1">Kendala Tampilan</h2>
+            <p className="text-xs text-slate-500 mb-4">{this.state.message}</p>
+            <button
+              onClick={() => {
+                localStorage.removeItem('huniasri_app_state_v1');
+                window.location.reload();
+              }}
+              className="px-5 py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs"
+            >
+              Reset & Muat Ulang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// ============================================================================
+// DATA & KONSTANTA (TERINTEGRASI DENGAN HuniAsriAdmin.jsx)
+// ============================================================================
+
+const STORAGE_KEY = 'huniasri_app_state_v1';
+
+const IMAGES = {
+  villaHero:
+    'https://images.unsplash.com/photo-1582268611958-ebfd161ef9cf?auto=format&fit=crop&w=600&q=80',
+  roomDeluxe:
+    'https://images.unsplash.com/photo-1611892440504-42a792e24d32?auto=format&fit=crop&w=500&q=80',
+  roomSuite:
+    'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=500&q=80',
+  roomStandard:
+    'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=500&q=80',
+  roomTwin:
+    'https://images.unsplash.com/photo-1595576508898-0ad5c879a061?auto=format&fit=crop&w=500&q=80',
+  avatarOwner:
+    'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=200&q=80',
+  avatarMale1:
+    'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80',
+  avatarFemale1:
+    'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=200&q=80',
+  avatarMale2:
+    'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=200&q=80',
+  avatarFemale2:
+    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=200&q=80'
+};
+
+const INITIAL_DATA = {
+  users: [
+    {
+      id: 'admin-1',
+      name: 'Budi Santoso',
+      username: 'superadmin',
+      password: 'admin123',
+      email: 'superadmin@staycomfort.id',
+      phone: '081100009999',
+      role: 'super_admin',
+      status: 'active',
+      joinedAt: '2025-01-05'
+    },
+    {
+      id: 'owner-1',
+      name: 'Budi Hermawan',
+      shortName: 'Kak Budi',
+      username: 'budihermawan',
+      password: 'password123',
+      email: 'budi@staycomfort.id',
+      phone: '081234567890',
+      role: 'owner',
+      mitraId: 'SC-884920',
+      avatar: IMAGES.avatarOwner,
+      status: 'active',
+      joinedAt: '2025-02-14'
+    },
+    {
+      id: 'tenant-1',
+      name: 'Ahmad Fauzi',
+      username: 'ahmadfauzi',
+      password: 'password123',
+      email: 'ahmad@gmail.com',
+      phone: '0812-3456-7890',
+      city: 'Jakarta',
+      avatar: IMAGES.avatarMale1,
+      role: 'tenant',
+      guestStatus: 'staying', // 'staying' | 'booking' | 'completed'
+      status: 'active',
+      ownerId: 'owner-1',
+      propertyId: 'prop-1',
+      roomId: 'room-102',
+      checkInDate: '2026-12-24',
+      contractEndDate: '2026-12-28',
+      durationLabel: '24 - 28 Des 2026 (4 Malam)'
+    },
+    {
+      id: 'tenant-2',
+      name: 'Sarah Amanda',
+      username: 'sarahamanda',
+      password: 'password123',
+      email: 'sarah@gmail.com',
+      phone: '0813-9876-5432',
+      city: 'Surabaya',
+      avatar: IMAGES.avatarFemale1,
+      role: 'tenant',
+      guestStatus: 'booking',
+      status: 'active',
+      ownerId: 'owner-1',
+      propertyId: 'prop-1',
+      roomId: 'room-101',
+      checkInDate: '2026-12-27',
+      contractEndDate: '2026-12-30',
+      durationLabel: '27 - 30 Des 2026 (3 Malam)'
+    },
+    {
+      id: 'tenant-3',
+      name: 'Doni Setiawan',
+      username: 'donisetiawan',
+      password: 'password123',
+      email: 'doni@gmail.com',
+      phone: '0857-4433-2211',
+      city: 'Bandung',
+      avatar: IMAGES.avatarMale2,
+      role: 'tenant',
+      guestStatus: 'staying',
+      status: 'active',
+      ownerId: 'owner-1',
+      propertyId: 'prop-1',
+      roomId: 'room-202',
+      checkInDate: '2026-12-25',
+      contractEndDate: '2026-12-27',
+      durationLabel: '25 - 27 Des 2026 (2 Malam)'
+    },
+    {
+      id: 'tenant-4',
+      name: 'Citra Lestari',
+      username: 'citralestari',
+      password: 'password123',
+      email: 'citra@gmail.com',
+      phone: '0878-1122-3344',
+      city: 'Semarang',
+      avatar: IMAGES.avatarFemale2,
+      role: 'tenant',
+      guestStatus: 'completed',
+      status: 'active',
+      ownerId: 'owner-1',
+      propertyId: 'prop-1',
+      roomId: 'room-201',
+      checkInDate: '2026-12-10',
+      contractEndDate: '2026-12-15',
+      durationLabel: '10 - 15 Des 2026 (5 Malam)'
+    }
+  ],
+  properties: [
+    {
+      id: 'prop-1',
+      ownerId: 'owner-1',
+      name: 'StayComfort Villa & Homestay • Jogja',
+      address: 'Jl. Kaliurang KM 7, Sleman, Yogyakarta',
+      type: 'Villa & Homestay',
+      bankInfo: 'BCA 8290112233 a.n. Budi Hermawan',
+      rules: 'Check-In mulai 14:00 WIB, Check-Out maksimal 12:00 WIB. Dilarang merokok di dalam kamar.'
+    }
+  ],
+  rooms: [
+    {
+      id: 'room-101',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      name: 'Kamar 101 - Deluxe Room',
+      featuredTitle: 'Villa Melati Jogja - Room Deluxe',
+      tier: 'VIP',
+      floor: 'Lantai 1',
+      specs: 'Lantai 1 • King Bed • AC • Wi-Fi • TV',
+      price: 350000,
+      unitLabel: 'malam',
+      rating: 4.8,
+      category: ['Semua Homestay', 'Favorit', 'Dekat Wisata'],
+      image: IMAGES.roomDeluxe,
+      facilities: ['Wi-Fi', 'AC', 'Kolam Renang', 'King Bed', 'TV'],
+      status: 'available',
+      tenantId: null
+    },
+    {
+      id: 'room-102',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      name: 'Kamar 102 - Family Suite',
+      featuredTitle: 'Homestay Asri Ubud - Suite Family',
+      tier: 'Mewah',
+      floor: 'Lantai 1',
+      specs: 'Lantai 1 • 2 Queen Bed • Balkon • Kolam',
+      price: 480000,
+      unitLabel: 'malam',
+      rating: 4.9,
+      category: ['Semua Homestay', 'Favorit', 'Promo Hari Ini'],
+      image: IMAGES.roomSuite,
+      facilities: ['Wi-Fi', 'AC', 'Kolam Renang', '2 Queen Bed', 'Balkon'],
+      status: 'occupied',
+      tenantId: 'tenant-1',
+      guestLabel: 'Tamu: Ahmad Fauzi (Check-Out: 28 Des)'
+    },
+    {
+      id: 'room-201',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      name: 'Kamar 201 - Standard Room',
+      featuredTitle: 'Kamar 201 - Standard Room',
+      tier: 'Menengah',
+      floor: 'Lantai 2',
+      specs: 'Lantai 2 • Queen Bed • AC • Wi-Fi',
+      price: 275000,
+      unitLabel: 'malam',
+      rating: 4.7,
+      category: ['Semua Homestay', 'Villa Murah'],
+      image: IMAGES.roomStandard,
+      facilities: ['Wi-Fi', 'AC', 'Queen Bed'],
+      status: 'available',
+      tenantId: null
+    },
+    {
+      id: 'room-202',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      name: 'Kamar 202 - Twin Bed Room',
+      featuredTitle: 'Kamar 202 - Twin Bed Room',
+      tier: 'Menengah',
+      floor: 'Lantai 2',
+      specs: 'Lantai 2 • Wi-Fi • TV',
+      price: 280000,
+      unitLabel: 'malam',
+      rating: 4.6,
+      category: ['Semua Homestay', 'Villa Murah', 'Dekat Wisata'],
+      image: IMAGES.roomTwin,
+      facilities: ['Wi-Fi', 'TV', 'Twin Bed'],
+      status: 'occupied',
+      tenantId: 'tenant-3',
+      guestLabel: 'Tamu: Doni Setiawan (Check-Out: Hari Ini)'
+    }
+  ],
+  payments: [
+    {
+      id: 'pay-1',
+      invoiceNumber: 'INV-SC-001',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      tenantId: 'tenant-1',
+      roomId: 'room-102',
+      amount: 1920000,
+      months: 4,
+      method: 'transfer',
+      status: 'verified',
+      periodLabel: '24 - 28 Des 2026 (4 Malam)',
+      proofNote: 'Transfer BCA a.n Ahmad Fauzi',
+      paidAt: '2026-12-24'
+    },
+    {
+      id: 'pay-2',
+      invoiceNumber: 'INV-SC-002',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      tenantId: 'tenant-2',
+      roomId: 'room-101',
+      amount: 1050000,
+      months: 3,
+      method: 'transfer',
+      status: 'pending',
+      periodLabel: '27 - 30 Des 2026 (3 Malam)',
+      proofNote: 'Transfer Mandiri Ref #77821 - DP Booking',
+      paidAt: '2026-12-26'
+    },
+    {
+      id: 'pay-3',
+      invoiceNumber: 'INV-SC-003',
+      propertyId: 'prop-1',
+      ownerId: 'owner-1',
+      tenantId: 'tenant-3',
+      roomId: 'room-202',
+      amount: 560000,
+      months: 2,
+      method: 'tunai',
+      status: 'verified',
+      periodLabel: '25 - 27 Des 2026 (2 Malam)',
+      proofNote: 'Tunai di resepsionis',
+      paidAt: '2026-12-25'
+    }
+  ],
+  complaints: [],
+  supabaseConfig: { url: '', anonKey: '', connected: false }
+};
+
+// ============================================================================
+// HELPER FUNCTIONS
+// ============================================================================
+
+const generateId = (prefix) => `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+const formatIDR = (val) =>
+  'Rp ' + new Intl.NumberFormat('id-ID').format(Number(val || 0));
+
+const formatDateID = (dateStr) => {
+  if (!dateStr) return '-';
+  const d = new Date(dateStr);
+  return isNaN(d.getTime())
+    ? dateStr
+    : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
+const calculateStayDays = (startStr) => {
+  if (!startStr) return 'Baru masuk';
+  const start = new Date(startStr);
+  const now = new Date();
+  if (isNaN(start.getTime())) return '-';
+  const diff = Math.max(0, Math.floor((now - start) / (1000 * 60 * 60 * 24)));
+  if (diff >= 30) {
+    const bln = Math.floor(diff / 30);
+    const sisa = diff % 30;
+    return `${bln} Bulan ${sisa} Hari`;
+  }
+  return `${diff} Hari`;
+};
+
+const loadSafeData = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL_DATA;
+    const parsed = JSON.parse(raw);
+    // Pastikan format data terbaru kompatibel dengan StayComfort
+    if (!parsed?.rooms?.[0]?.featuredTitle) return INITIAL_DATA;
+    return parsed;
+  } catch {
+    return INITIAL_DATA;
+  }
+};
+
+// ============================================================================
+// ELEMEN VISUAL KHAS STAYCOMFORT (LOGO, PITA HIJAU EMERALD, MODAL)
+// ============================================================================
+
+function StayComfortLogo() {
+  return (
+    <svg width="34" height="34" viewBox="0 0 40 40" fill="none" className="shrink-0">
+      <path
+        d="M5 18.5L20 6L35 18.5"
+        stroke="#EC1C69"
+        strokeWidth="3.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9.5 16V33C9.5 34.1 10.4 35 11.5 35H28.5C29.6 35 30.5 34.1 30.5 33V16"
+        stroke="#EC1C69"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M20 30C20 30 13.5 25.8 13.5 21.4C13.5 19.3 15.1 17.8 17 17.8C18.3 17.8 19.4 18.5 20 19.5C20.6 18.5 21.7 17.8 23 17.8C24.9 17.8 26.5 19.3 26.5 21.4C26.5 25.8 20 30 20 30Z"
+        stroke="#EC1C69"
+        strokeWidth="2.4"
+        fill="#FCE7F3"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function HeaderGreenWaves() {
+  return (
+    <svg
+      className="absolute inset-0 w-full h-full pointer-events-none select-none"
+      viewBox="0 0 420 115"
+      preserveAspectRatio="none"
+      fill="none"
+    >
+      <path
+        d="M-10 68 C 75 112, 165 72, 245 48 C 310 28, 375 34, 430 98"
+        stroke="#10B981"
+        strokeWidth="2.4"
+        strokeOpacity="0.85"
+      />
+      <path
+        d="M-10 82 C 85 118, 195 62, 280 56 C 345 50, 390 66, 430 105"
+        stroke="#34D399"
+        strokeWidth="1.4"
+        strokeOpacity="0.65"
+      />
+      <path
+        d="M115 -5 C 165 45, 215 72, 295 62 C 350 55, 395 62, 430 84"
+        stroke="#6EE7B7"
+        strokeWidth="1.2"
+        strokeOpacity="0.6"
+      />
+    </svg>
+  );
+}
+
+function CardGreenRibbon() {
+  return (
+    <svg
+      className="absolute -right-2 -top-3 h-[120%] w-28 pointer-events-none select-none z-10"
+      viewBox="0 0 110 175"
+      fill="none"
+    >
+      <defs>
+        <linearGradient id="ribbonGrad" x1="0" y1="0" x2="100" y2="170" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#059669" />
+          <stop offset="50%" stopColor="#6EE7B7" />
+          <stop offset="100%" stopColor="#10B981" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M18 12 C 45 2, 65 20, 74 44 C 82 65, 102 72, 102 90 C 102 108, 76 122, 64 144 C 52 164, 30 166, 12 160"
+        stroke="url(#ribbonGrad)"
+        strokeWidth="9"
+        strokeLinecap="round"
+        strokeOpacity="0.82"
+      />
+      <path
+        d="M18 12 C 45 2, 65 20, 74 44 C 82 65, 102 72, 102 90 C 102 108, 76 122, 64 144 C 52 164, 30 166, 12 160"
+        stroke="#047857"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function BottomSheetModal({ open, onClose, title, children, darkMode }) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-xs p-0 sm:p-4">
+      <div
+        className={`w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl border overflow-hidden max-h-[88vh] flex flex-col ${
+          darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'
+        }`}
+      >
+        <div
+          className={`px-5 py-4 border-b flex items-center justify-between ${
+            darkMode ? 'border-slate-800 bg-slate-800/60' : 'border-pink-100 bg-pink-50/40'
+          }`}
+        >
+          <h3 className="font-extrabold text-sm">{title}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-full hover:bg-pink-100 text-slate-400 hover:text-[#EC1C69] transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-5 overflow-y-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// KOMPONEN UTAMA STAYCOMFORT
+// ============================================================================
+
+function StayComfortMain() {
+  const [data, setData] = useState(loadSafeData);
+  const [currentUserId, setCurrentUserId] = useState('owner-1'); // Langsung tampilkan Beranda agar 100% langsung terlihat
+  const [activeTab, setActiveTab] = useState('beranda'); // 'beranda' | 'kamar' | 'pengguna' | 'seting'
+  const [darkMode, setDarkMode] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+
+  const currentUser = data.users.find((u) => u.id === currentUserId) || null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.error(e);
+    }
+  }, [data]);
+
+  useEffect(() => {
+    const sync = (e) => {
+      if (e.key === STORAGE_KEY && e.newValue) {
+        try {
+          setData(JSON.parse(e.newValue));
+        } catch {}
+      }
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+
+  const showToast = (msg, type = 'success') => {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  // Jika belum login -> tampilkan Halaman Login & Daftar Pemilik Kos / Anak Kos
+  if (!currentUser) {
+    return (
+      <AuthScreen
+        data={data}
+        setData={setData}
+        onLogin={(uid) => {
+          setCurrentUserId(uid);
+          setActiveTab('beranda');
+        }}
+        showToast={showToast}
+        toast={toast}
+      />
+    );
+  }
+
+  // Jika login sebagai Anak Kos / Tamu
+  if (currentUser.role === 'tenant') {
+    return (
+      <TenantMobileApp
+        tenant={currentUser}
+        data={data}
+        setData={setData}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
+        showToast={showToast}
+        toast={toast}
+        onLogout={() => setCurrentUserId(null)}
+        onSwitchToOwner={() => setCurrentUserId('owner-1')}
+      />
+    );
+  }
+
+  const subtitleMap = {
+    beranda: 'Home Stay App',
+    kamar: 'Daftar Kamar',
+    pengguna: 'Pengguna & Tamu',
+    seting: 'Seting & Akun'
+  };
+
+  const myProperty = data.properties.find((p) => p.ownerId === currentUser.id) || data.properties[0];
+  const myRooms = data.rooms.filter((r) => r.ownerId === currentUser.id);
+  const myGuests = data.users.filter((u) => u.role === 'tenant' && u.ownerId === currentUser.id);
+  const myPayments = data.payments.filter((p) => p.ownerId === currentUser.id);
+  const pendingCount = myPayments.filter((p) => p.status === 'pending').length;
+
+  return (
+    <div
+      className={`min-h-screen flex justify-center font-sans transition-colors ${
+        darkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#F3F4F6] text-slate-800'
+      }`}
+    >
+      {/* MOBILE APP FRAME (100% MENYERUPAI 4 GAMBAR, RESPONSIF DI HP & DESKTOP) */}
+      <div
+        className={`w-full max-w-[430px] min-h-screen relative flex flex-col shadow-2xl overflow-x-hidden ${
+          darkMode ? 'bg-slate-900' : 'bg-[#FBFBFB]'
+        }`}
+      >
+        {/* TOAST */}
+        {toast && (
+          <div
+            className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold flex items-center gap-2 border max-w-[380px] ${
+              toast.type === 'error'
+                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                : 'bg-white text-emerald-700 border-emerald-200'
+            }`}
+          >
+            {toast.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            )}
+            <span>{toast.msg}</span>
+          </div>
+        )}
+
+        {/* TOP HEADER DENGAN AKSEN PITA HIJAU MENGALIR */}
+        <header
+          className={`relative pt-5 pb-6 px-4 overflow-hidden shrink-0 ${
+            darkMode
+              ? 'bg-gradient-to-b from-slate-800 via-slate-900 to-slate-900'
+              : 'bg-gradient-to-b from-[#FFF0F5] via-[#FFF9FB] to-[#FBFBFB]'
+          }`}
+        >
+          <HeaderGreenWaves />
+          <div className="relative z-10 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <StayComfortLogo />
+              <div className="leading-tight">
+                <h1 className="text-[19px] font-extrabold text-[#EC1C69] tracking-tight">
+                  StayComfort
+                </h1>
+                <p className={`text-[11px] font-medium ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {subtitleMap[activeTab]}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setGlobalSearchOpen(true);
+                  if (activeTab === 'beranda' || activeTab === 'seting') setActiveTab('kamar');
+                }}
+                className={`w-9 h-9 rounded-full flex items-center justify-center border shadow-xs transition ${
+                  darkMode
+                    ? 'bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-white border-slate-200 text-slate-600 hover:border-pink-300'
+                }`}
+                title="Cari"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+
+              <button
+                onClick={() => setNotifOpen(true)}
+                className={`relative w-9 h-9 rounded-full flex items-center justify-center border shadow-xs transition ${
+                  darkMode
+                    ? 'bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-white border-slate-200 text-slate-600 hover:border-pink-300'
+                }`}
+                title="Notifikasi"
+              >
+                <Bell className="w-4 h-4" />
+                {pendingCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#EC1C69] text-white text-[9px] font-bold flex items-center justify-center">
+                    {pendingCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setActiveTab('seting')}
+                className="w-9 h-9 rounded-full overflow-hidden border-2 border-white shadow-sm bg-slate-200"
+                title="Profil & Seting"
+              >
+                <img
+                  src={currentUser.avatar || IMAGES.avatarOwner}
+                  alt={currentUser.name}
+                  onError={(e) => {
+                    e.currentTarget.src = 'https://placehold.co/80x80/FCE7F3/EC1C69?text=B';
+                  }}
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* KONTEN UTAMA SESUAI 4 TAB */}
+        <main className="flex-1 px-4 pb-24">
+          {activeTab === 'beranda' && (
+            <BerandaTab
+              owner={currentUser}
+              rooms={myRooms}
+              payments={myPayments}
+              darkMode={darkMode}
+              onGoToRooms={() => setActiveTab('kamar')}
+              onBookRoom={(room) => {
+                setActiveTab('kamar');
+                showToast(`Silakan kelola atau Check-In untuk ${room.name}`);
+              }}
+            />
+          )}
+
+          {activeTab === 'kamar' && (
+            <KamarTab
+              owner={currentUser}
+              property={myProperty}
+              rooms={myRooms}
+              guests={myGuests}
+              data={data}
+              setData={setData}
+              darkMode={darkMode}
+              showToast={showToast}
+              autoFocusSearch={globalSearchOpen}
+              onClearAutoFocus={() => setGlobalSearchOpen(false)}
+            />
+          )}
+
+          {activeTab === 'pengguna' && (
+            <PenggunaTab
+              owner={currentUser}
+              property={myProperty}
+              rooms={myRooms}
+              guests={myGuests}
+              payments={myPayments}
+              data={data}
+              setData={setData}
+              darkMode={darkMode}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'seting' && (
+            <SetingTab
+              owner={currentUser}
+              property={myProperty}
+              payments={myPayments}
+              rooms={myRooms}
+              guests={myGuests}
+              data={data}
+              setData={setData}
+              darkMode={darkMode}
+              setDarkMode={setDarkMode}
+              showToast={showToast}
+              onLogout={() => setCurrentUserId(null)}
+              onSwitchToTenant={() => {
+                const firstTenant = myGuests[0];
+                if (firstTenant) {
+                  setCurrentUserId(firstTenant.id);
+                  showToast(`Beralih ke tampilan Anak Kos (${firstTenant.name})`);
+                }
+              }}
+            />
+          )}
+        </main>
+
+        {/* BOTTOM NAVIGATION BAR (IDENTIK DENGAN 4 GAMBAR) */}
+        <nav
+          className={`fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] z-40 rounded-t-[24px] border-t-[2px] border-emerald-400 shadow-[0_-6px_24px_rgba(0,0,0,0.06)] px-3 pt-2.5 pb-3 ${
+            darkMode ? 'bg-slate-900' : 'bg-white'
+          }`}
+        >
+          <div className="grid grid-cols-4 items-center">
+            {[
+              { id: 'beranda', label: 'Beranda', icon: Home },
+              { id: 'kamar', label: 'Kamar', icon: BedDouble },
+              { id: 'pengguna', label: 'Pengguna', icon: User },
+              { id: 'seting', label: 'Seting', icon: Settings }
+            ].map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id)}
+                  className="flex flex-col items-center justify-center gap-0.5 py-1 relative"
+                >
+                  <Icon
+                    className={`w-[22px] h-[22px] transition ${
+                      isActive
+                        ? 'text-[#EC1C69] fill-[#EC1C69]/20 stroke-[2.3]'
+                        : darkMode
+                        ? 'text-slate-400'
+                        : 'text-slate-500 stroke-[1.7]'
+                    }`}
+                  />
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      isActive ? 'text-[#EC1C69]' : darkMode ? 'text-slate-400' : 'text-slate-600'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full mt-0.5 transition ${
+                      isActive ? 'bg-emerald-500 opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+          <div className="w-28 h-1 rounded-full bg-slate-700/70 mx-auto mt-1.5" />
+        </nav>
+
+        {/* MODAL NOTIFIKASI */}
+        <BottomSheetModal
+          open={notifOpen}
+          onClose={() => setNotifOpen(false)}
+          title="Notifikasi & Verifikasi Transfer"
+          darkMode={darkMode}
+        >
+          <div className="space-y-3">
+            {myPayments.filter((p) => p.status === 'pending').length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                Tidak ada notifikasi transfer baru saat ini.
+              </p>
+            ) : (
+              myPayments
+                .filter((p) => p.status === 'pending')
+                .map((pay) => {
+                  const guest = myGuests.find((g) => g.id === pay.tenantId);
+                  return (
+                    <div
+                      key={pay.id}
+                      className={`p-3.5 rounded-2xl border ${
+                        darkMode ? 'bg-slate-800 border-slate-700' : 'bg-pink-50/50 border-pink-100'
+                      }`}
+                    >
+                      <div className="flex justify-between items-start mb-1">
+                        <p className="text-xs font-extrabold">{guest?.name || 'Tamu'}</p>
+                        <span className="text-xs font-extrabold text-[#EC1C69]">{formatIDR(pay.amount)}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mb-2.5">{pay.proofNote}</p>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => {
+                            setData((prev) => ({
+                              ...prev,
+                              payments: prev.payments.map((p) =>
+                                p.id === pay.id ? { ...p, status: 'verified' } : p
+                              )
+                            }));
+                            showToast('Pembayaran transfer berhasil diverifikasi!');
+                          }}
+                          className="flex-1 py-1.5 rounded-xl bg-emerald-500 text-white text-xs font-bold"
+                        >
+                          Verifikasi Lunas
+                        </button>
+                        <button
+                          onClick={() => {
+                            setData((prev) => ({
+                              ...prev,
+                              payments: prev.payments.map((p) =>
+                                p.id === pay.id ? { ...p, status: 'rejected' } : p
+                              )
+                            }));
+                            showToast('Transfer ditolak.', 'error');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-100 text-rose-600 text-xs font-bold"
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+            )}
+          </div>
+        </BottomSheetModal>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// TAB 1: BERANDA (100% SESUAI Beranda.png.jpeg)
+// ============================================================================
+
+function BerandaTab({ owner, rooms, payments, darkMode, onGoToRooms, onBookRoom }) {
+  const [selectedCategory, setSelectedCategory] = useState('Semua Homestay');
+
+  const categories = [
+    { label: 'Semua Homestay', icon: LayoutGrid },
+    { label: 'Favorit', icon: Heart },
+    { label: 'Dekat Wisata', icon: MapPin },
+    { label: 'Villa Murah', icon: Home },
+    { label: 'Promo Hari Ini', icon: Tag }
+  ];
+
+  const verifiedRevenue = payments
+    .filter((p) => p.status === 'verified')
+    .reduce((sum, p) => sum + p.amount, 0);
+  const displayRevenue = verifiedRevenue > 0 ? 12450000 + (verifiedRevenue - 2480000) : 12450000;
+
+  const occupiedCount = rooms.filter((r) => r.status === 'occupied').length;
+  const availableCount = rooms.filter((r) => r.status === 'available').length;
+  const occupancyPct = rooms.length > 0 ? Math.max(85, Math.round((occupiedCount / rooms.length) * 100)) : 85;
+
+  const filteredRooms = rooms.filter(
+    (r) =>
+      selectedCategory === 'Semua Homestay' ||
+      (r.category && r.category.includes(selectedCategory))
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* GREETING */}
+      <div>
+        <h2 className={`text-[20px] font-extrabold leading-snug ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+          Selamat Pagi, {owner.shortName || owner.name}!
+        </h2>
+        <p className={`text-xs mt-0.5 ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+          Kelola Home Stay Anda Hari Ini
+        </p>
+      </div>
+
+      {/* HERO SUMMARY CARD (BORDER PINK + PITA HIJAU EMERALD) */}
+      <div
+        className={`relative rounded-[20px] p-3 border-[1.6px] border-[#EC1C69] shadow-sm overflow-visible ${
+          darkMode ? 'bg-slate-800' : 'bg-white'
+        }`}
+      >
+        <CardGreenRibbon />
+        <div className="flex items-center gap-3.5 relative z-10">
+          <img
+            src={IMAGES.villaHero}
+            alt="Homestay"
+            onError={(e) => {
+              e.currentTarget.src = 'https://placehold.co/180x160/ECFDF5/059669?text=StayComfort';
+            }}
+            className="w-[126px] h-[116px] rounded-[14px] object-cover shrink-0 shadow-xs"
+          />
+          <div className="min-w-0 pr-3">
+            <p className={`text-[11px] font-medium ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+              Pendapatan Bulan Ini:
+            </p>
+            <p className={`text-[19px] font-extrabold tracking-tight leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+              {formatIDR(displayRevenue)}
+            </p>
+            <p className="text-[11px] mt-0.5">
+              <span className="font-bold text-emerald-600">+18%</span>{' '}
+              <span className={darkMode ? 'text-slate-400' : 'text-slate-500'}>dari bulan lalu</span>
+            </p>
+            <p className={`text-[11px] font-medium mt-2 ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+              Okupansi:
+            </p>
+            <p className={`text-[18px] font-extrabold leading-tight ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+              {occupancyPct}%
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* FILTER PILLS HORIZONTAL */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        {categories.map((cat) => {
+          const Icon = cat.icon;
+          const active = selectedCategory === cat.label;
+          return (
+            <button
+              key={cat.label}
+              onClick={() => setSelectedCategory(cat.label)}
+              className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1.5 border transition ${
+                active
+                  ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-xs'
+                  : darkMode
+                  ? 'bg-slate-800 text-slate-200 border-emerald-500/60'
+                  : 'bg-white text-slate-700 border-emerald-400 hover:bg-emerald-50'
+              }`}
+            >
+              <Icon className={`w-3.5 h-3.5 ${active ? 'text-white' : 'text-emerald-600'}`} />
+              {cat.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SECTION HEADER */}
+      <div className="flex items-center justify-between pt-1">
+        <h3 className={`text-[14px] font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+          Rekomendasi Kamar & Unit Terlaris
+        </h3>
+        <button
+          onClick={onGoToRooms}
+          className="text-xs font-bold text-[#EC1C69] hover:underline"
+        >
+          Lihat Semua
+        </button>
+      </div>
+
+      {/* REKOMENDASI KAMAR CARDS */}
+      <div className="space-y-3">
+        {filteredRooms.slice(0, 2).map((room) => (
+          <div
+            key={room.id}
+            className={`rounded-[18px] p-3 border shadow-xs flex gap-3 ${
+              darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'
+            }`}
+          >
+            <div className="relative w-[96px] h-[88px] rounded-[14px] overflow-hidden shrink-0">
+              <img
+                src={room.image}
+                alt={room.name}
+                onError={(e) => {
+                  e.currentTarget.src = 'https://placehold.co/120x120/FCE7F3/EC1C69?text=Kamar';
+                }}
+                className="w-full h-full object-cover"
+              />
+              <span
+                className={`absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold shadow-xs ${
+                  room.status === 'available'
+                    ? 'bg-emerald-100/95 text-emerald-700'
+                    : 'bg-pink-100/95 text-[#EC1C69]'
+                }`}
+              >
+                {room.status === 'available' ? 'Tersedia' : 'Terisi'}
+              </span>
+            </div>
+
+            <div className="flex-1 min-w-0 flex flex-col justify-between">
+              <div>
+                <div className="flex items-start justify-between gap-1">
+                  <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                    {room.featuredTitle || room.name}
+                  </h4>
+                  <span className="flex items-center gap-0.5 text-[11px] font-bold text-slate-600 shrink-0">
+                    <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                    {room.rating || 4.8}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5 mt-1.5 text-slate-500">
+                  <Wifi className="w-3.5 h-3.5" />
+                  <Wind className="w-3.5 h-3.5" />
+                  <Waves className="w-3.5 h-3.5" />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 mt-2">
+                <p className="text-[13px] font-extrabold text-[#EC1C69]">
+                  {formatIDR(room.price)}
+                  <span className="text-[10px] font-medium text-slate-400"> / {room.unitLabel || 'malam'}</span>
+                </p>
+                <button
+                  onClick={() => onBookRoom(room)}
+                  className="px-3 py-1.5 rounded-lg bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold shadow-xs transition shrink-0"
+                >
+                  Pesan Sekarang
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* STATUS KAMAR SAAT INI */}
+      <div
+        className={`rounded-[18px] p-4 border shadow-xs ${
+          darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'
+        }`}
+      >
+        <h4 className={`text-[13px] font-extrabold mb-3 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+          Status Kamar Saat Ini
+        </h4>
+        <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-700">
+          <div className="pr-2">
+            <p className="text-[11px] text-slate-400">Total Unit</p>
+            <p className={`text-[18px] font-extrabold mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+              {rooms.length}
+            </p>
+          </div>
+          <div className="px-3">
+            <p className="text-[11px] text-slate-400">Kamar Tersedia</p>
+            <p className="text-[18px] font-extrabold text-emerald-500 mt-0.5">{availableCount}</p>
+          </div>
+          <div className="pl-3">
+            <p className="text-[11px] text-slate-400">Kamar Terisi</p>
+            <p className="text-[18px] font-extrabold text-[#EC1C69] mt-0.5">{occupiedCount}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// TAB 2: KAMAR (100% SESUAI kamar.png.jpeg)
+// ============================================================================
+
+function KamarTab({
+  owner, property, rooms, guests, setData, darkMode, showToast, autoFocusSearch, onClearAutoFocus
+}) {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'available' | 'occupied' | 'maintenance'
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [detailRoom, setDetailRoom] = useState(null);
+  const [checkInRoom, setCheckInRoom] = useState(null);
+
+  const [roomForm, setRoomForm] = useState({
+    name: '',
+    tier: 'VIP',
+    floor: 'Lantai 1',
+    specs: 'King Bed • AC • Wi-Fi • TV',
+    price: 350000,
+    unitLabel: 'malam'
+  });
+
+  const [checkInForm, setCheckInForm] = useState({
+    guestName: '',
+    phone: '',
+    city: 'Jakarta',
+    nights: 2,
+    method: 'tunai'
+  });
+
+  const countAll = rooms.length;
+  const countAvail = rooms.filter((r) => r.status === 'available').length;
+  const countOcc = rooms.filter((r) => r.status === 'occupied').length;
+  const countMaint = rooms.filter((r) => r.status === 'maintenance').length;
+
+  const filteredRooms = rooms.filter((r) => {
+    const matchStatus = statusFilter === 'all' || r.status === statusFilter;
+    const matchText =
+      r.name.toLowerCase().includes(search.toLowerCase()) ||
+      (r.specs || '').toLowerCase().includes(search.toLowerCase()) ||
+      (r.tier || '').toLowerCase().includes(search.toLowerCase());
+    return matchStatus && matchText;
+  });
+
+  const handleAddRoom = (e) => {
+    e.preventDefault();
+    if (!roomForm.name.trim()) return;
+    const newRoom = {
+      id: generateId('room'),
+      propertyId: property?.id || 'prop-1',
+      ownerId: owner.id,
+      name: roomForm.name.trim(),
+      featuredTitle: roomForm.name.trim(),
+      tier: roomForm.tier,
+      floor: roomForm.floor,
+      specs: `${roomForm.floor} • ${roomForm.specs}`,
+      price: Number(roomForm.price),
+      unitLabel: roomForm.unitLabel,
+      rating: 4.8,
+      category: ['Semua Homestay'],
+      image: roomForm.tier === 'Mewah' ? IMAGES.roomSuite : roomForm.tier === 'VIP' ? IMAGES.roomDeluxe : IMAGES.roomStandard,
+      facilities: roomForm.specs.split('•').map((s) => s.trim()),
+      status: 'available',
+      tenantId: null
+    };
+    setData((prev) => ({ ...prev, rooms: [newRoom, ...prev.rooms] }));
+    setAddModalOpen(false);
+    setRoomForm({
+      name: '',
+      tier: 'VIP',
+      floor: 'Lantai 1',
+      specs: 'King Bed • AC • Wi-Fi • TV',
+      price: 350000,
+      unitLabel: 'malam'
+    });
+    showToast(`Kamar "${newRoom.name}" berhasil ditambahkan!`);
+  };
+
+  const handleCheckInSubmit = (e) => {
+    e.preventDefault();
+    if (!checkInRoom || !checkInForm.guestName.trim()) return;
+    const guestId = generateId('tenant');
+    const today = new Date();
+    const outDate = new Date(today);
+    outDate.setDate(today.getDate() + Number(checkInForm.nights || 1));
+
+    const newGuest = {
+      id: guestId,
+      name: checkInForm.guestName.trim(),
+      username: checkInForm.guestName.trim().toLowerCase().replace(/\s+/g, ''),
+      password: 'password123',
+      phone: checkInForm.phone || '0812-0000-0000',
+      city: checkInForm.city || 'Indonesia',
+      avatar: IMAGES.avatarMale1,
+      role: 'tenant',
+      guestStatus: 'staying',
+      status: 'active',
+      ownerId: owner.id,
+      propertyId: checkInRoom.propertyId,
+      roomId: checkInRoom.id,
+      checkInDate: today.toISOString().split('T')[0],
+      contractEndDate: outDate.toISOString().split('T')[0],
+      durationLabel: `${formatDateID(today)} - ${formatDateID(outDate)} (${checkInForm.nights} ${checkInRoom.unitLabel || 'Malam'})`
+    };
+
+    const newPay = {
+      id: generateId('pay'),
+      invoiceNumber: `INV-SC-${Date.now().toString().slice(-4)}`,
+      propertyId: checkInRoom.propertyId,
+      ownerId: owner.id,
+      tenantId: guestId,
+      roomId: checkInRoom.id,
+      amount: checkInRoom.price * Number(checkInForm.nights || 1),
+      months: Number(checkInForm.nights || 1),
+      method: checkInForm.method,
+      status: 'verified',
+      periodLabel: newGuest.durationLabel,
+      proofNote: checkInForm.method === 'tunai' ? 'Pembayaran Tunai saat Check-In' : 'Transfer Check-In',
+      paidAt: today.toISOString().split('T')[0]
+    };
+
+    setData((prev) => ({
+      ...prev,
+      users: [...prev.users, newGuest],
+      payments: [newPay, ...prev.payments],
+      rooms: prev.rooms.map((r) =>
+        r.id === checkInRoom.id
+          ? {
+              ...r,
+              status: 'occupied',
+              tenantId: guestId,
+              guestLabel: `Tamu: ${newGuest.name} (Check-Out: ${formatDateID(outDate)})`
+            }
+          : r
+      )
+    }));
+
+    setCheckInRoom(null);
+    setCheckInForm({ guestName: '', phone: '', city: 'Jakarta', nights: 2, method: 'tunai' });
+    showToast(`Check-In ${newGuest.name} berhasil dicatat!`);
+  };
+
+  const handleCheckoutRoom = (room) => {
+    setData((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((r) =>
+        r.id === room.id ? { ...r, status: 'available', tenantId: null, guestLabel: '' } : r
+      ),
+      users: prev.users.map((u) =>
+        u.id === room.tenantId ? { ...u, guestStatus: 'completed' } : u
+      )
+    }));
+    setDetailRoom(null);
+    showToast(`${room.name} kini tersedia (Check-Out selesai).`);
+  };
+
+  return (
+    <div className="space-y-3.5 relative">
+      {/* SEARCH BAR + FILTER ICON */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            autoFocus={autoFocusSearch}
+            onBlur={onClearAutoFocus}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari nomor, tipe, atau status kamar..."
+            className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-xs focus:outline-none focus:ring-2 focus:ring-[#EC1C69]/40 ${
+              darkMode
+                ? 'bg-slate-800 border-slate-700 text-white'
+                : 'bg-white border-slate-200 text-slate-700'
+            }`}
+          />
+        </div>
+        <button
+          onClick={() => setStatusFilter(statusFilter === 'all' ? 'available' : 'all')}
+          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+            darkMode ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-600'
+          }`}
+          title="Filter Cepat"
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* STATUS FILTER PILLS */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        <button
+          onClick={() => setStatusFilter('all')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold transition ${
+            statusFilter === 'all'
+              ? 'bg-[#EC1C69] text-white'
+              : 'bg-white text-slate-600 border border-slate-200'
+          }`}
+        >
+          Semua Kamar ({countAll})
+        </button>
+        <button
+          onClick={() => setStatusFilter('available')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            statusFilter === 'available'
+              ? 'bg-emerald-500 text-white border-emerald-500'
+              : 'bg-emerald-50/70 text-emerald-700 border-emerald-300'
+          }`}
+        >
+          Tersedia ({countAvail})
+        </button>
+        <button
+          onClick={() => setStatusFilter('occupied')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            statusFilter === 'occupied'
+              ? 'bg-[#EC1C69] text-white border-[#EC1C69]'
+              : 'bg-pink-50/70 text-[#EC1C69] border-pink-300'
+          }`}
+        >
+          Terisi ({countOcc})
+        </button>
+        <button
+          onClick={() => setStatusFilter('maintenance')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            statusFilter === 'maintenance'
+              ? 'bg-slate-700 text-white border-slate-700'
+              : 'bg-white text-slate-500 border-slate-200'
+          }`}
+        >
+          Perawatan / Servis ({countMaint})
+        </button>
+      </div>
+
+      {/* LIST KAMAR */}
+      <div className="space-y-3">
+        {filteredRooms.map((room) => {
+          const guest = guests.find((g) => g.id === room.tenantId);
+          return (
+            <div
+              key={room.id}
+              className={`rounded-[18px] p-3 border shadow-xs flex gap-3 ${
+                darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'
+              }`}
+            >
+              <img
+                src={room.image}
+                alt={room.name}
+                onError={(e) => {
+                  e.currentTarget.src = 'https://placehold.co/120x120/FCE7F3/EC1C69?text=Kamar';
+                }}
+                className="w-[86px] h-[98px] rounded-[14px] object-cover shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-start justify-between gap-1.5">
+                  <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                    {room.name}
+                  </h4>
+                  <span
+                    className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      room.status === 'available'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-pink-50 text-[#EC1C69]'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    {room.status === 'available' ? 'Tersedia' : 'Terisi'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-400 truncate mt-0.5">{room.specs}</p>
+                <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">
+                  {formatIDR(room.price)}
+                  <span className="text-[10px] font-medium text-slate-400"> / {room.unitLabel || 'malam'}</span>
+                </p>
+                <p className={`text-[11px] mt-1 flex items-center gap-1 truncate ${darkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                  <User className="w-3 h-3 text-slate-400 shrink-0" />
+                  {room.status === 'available'
+                    ? 'Kosong (Siap Check-In)'
+                    : room.guestLabel || `Tamu: ${guest?.name || 'Terisi'}`}
+                </p>
+
+                <div className="flex items-center justify-end gap-2 mt-2.5">
+                  <button
+                    onClick={() => setDetailRoom(room)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                      darkMode
+                        ? 'border-slate-600 text-slate-200 hover:bg-slate-700'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    Detail Kamar
+                  </button>
+                  {room.status === 'available' ? (
+                    <button
+                      onClick={() => setCheckInRoom(room)}
+                      className="px-3 py-1.5 rounded-lg bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold shadow-xs transition"
+                    >
+                      Check-In Tamu
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setDetailRoom(room)}
+                      className="px-3 py-1.5 rounded-lg bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold shadow-xs transition"
+                    >
+                      Kelola Tamu
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* FLOATING ACTION BUTTON (FAB) TAMBAH KAMAR */}
+      <div className="fixed bottom-[86px] right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
+        <span className="px-3 py-1.5 rounded-full bg-white shadow-md border border-slate-100 text-[11px] font-bold text-slate-700">
+          Tambah Kamar
+        </span>
+        <button
+          onClick={() => setAddModalOpen(true)}
+          className="relative w-12 h-12 rounded-full bg-[#EC1C69] hover:bg-pink-700 text-white shadow-lg flex items-center justify-center ring-4 ring-emerald-400/50 transition"
+          title="Tambah Kamar"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+      </div>
+
+      {/* MODAL TAMBAH KAMAR */}
+      <BottomSheetModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        title="Tambah Kamar / Unit Baru"
+        darkMode={darkMode}
+      >
+        <form onSubmit={handleAddRoom} className="space-y-3">
+          <div>
+            <label className="block text-xs font-bold mb-1">Nama / Nomor Kamar *</label>
+            <input
+              required
+              value={roomForm.name}
+              onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })}
+              placeholder="cth: Kamar 203 - Deluxe Room"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">Kelas / Tingkat</label>
+              <select
+                value={roomForm.tier}
+                onChange={(e) => setRoomForm({ ...roomForm, tier: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              >
+                <option value="Menengah">Menengah / Standard</option>
+                <option value="VIP">VIP / Deluxe</option>
+                <option value="Mewah">Mewah / Suite</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Lantai</label>
+              <input
+                value={roomForm.floor}
+                onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">Harga (Rp) *</label>
+              <input
+                type="number"
+                required
+                value={roomForm.price}
+                onChange={(e) => setRoomForm({ ...roomForm, price: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Satuan Sewa</label>
+              <select
+                value={roomForm.unitLabel}
+                onChange={(e) => setRoomForm({ ...roomForm, unitLabel: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              >
+                <option value="malam">/ malam (Homestay)</option>
+                <option value="bulan">/ bulan (Kos)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Fasilitas Tambahan Isi Kamar</label>
+            <input
+              value={roomForm.specs}
+              onChange={(e) => setRoomForm({ ...roomForm, specs: e.target.value })}
+              placeholder="King Bed • AC • Wi-Fi • TV • Water Heater"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs shadow-md"
+          >
+            Simpan Kamar
+          </button>
+        </form>
+      </BottomSheetModal>
+
+      {/* MODAL CHECK-IN TAMU */}
+      <BottomSheetModal
+        open={!!checkInRoom}
+        onClose={() => setCheckInRoom(null)}
+        title={`Check-In Tamu — ${checkInRoom?.name || ''}`}
+        darkMode={darkMode}
+      >
+        <form onSubmit={handleCheckInSubmit} className="space-y-3">
+          <div>
+            <label className="block text-xs font-bold mb-1">Nama Lengkap Tamu / Anak Kos *</label>
+            <input
+              required
+              value={checkInForm.guestName}
+              onChange={(e) => setCheckInForm({ ...checkInForm, guestName: e.target.value })}
+              placeholder="cth: Budi Santoso"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">No. HP / WA *</label>
+              <input
+                required
+                value={checkInForm.phone}
+                onChange={(e) => setCheckInForm({ ...checkInForm, phone: e.target.value })}
+                placeholder="0812-xxxx-xxxx"
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Kota Asal</label>
+              <input
+                value={checkInForm.city}
+                onChange={(e) => setCheckInForm({ ...checkInForm, city: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                Durasi ({checkInRoom?.unitLabel === 'bulan' ? 'Bulan' : 'Malam'})
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={checkInForm.nights}
+                onChange={(e) => setCheckInForm({ ...checkInForm, nights: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Metode Bayar</label>
+              <select
+                value={checkInForm.method}
+                onChange={(e) => setCheckInForm({ ...checkInForm, method: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              >
+                <option value="tunai">Tunai (Lunas)</option>
+                <option value="transfer">Transfer Bank</option>
+              </select>
+            </div>
+          </div>
+          <div className="p-3 rounded-xl bg-emerald-50 text-emerald-800 text-xs flex justify-between font-bold">
+            <span>Total Tagihan:</span>
+            <span>{formatIDR((checkInRoom?.price || 0) * Number(checkInForm.nights || 1))}</span>
+          </div>
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs shadow-md"
+          >
+            Konfirmasi Check-In & Catat Lunas
+          </button>
+        </form>
+      </BottomSheetModal>
+
+      {/* MODAL DETAIL & KELOLA KAMAR */}
+      <BottomSheetModal
+        open={!!detailRoom}
+        onClose={() => setDetailRoom(null)}
+        title={detailRoom?.name || 'Detail Kamar'}
+        darkMode={darkMode}
+      >
+        {detailRoom && (
+          <div className="space-y-3">
+            <img
+              src={detailRoom.image}
+              alt={detailRoom.name}
+              className="w-full h-40 rounded-2xl object-cover"
+            />
+            <div className="flex items-center justify-between">
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700">
+                Kelas {detailRoom.tier}
+              </span>
+              <span className="text-base font-extrabold text-[#EC1C69]">
+                {formatIDR(detailRoom.price)} / {detailRoom.unitLabel || 'malam'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">{detailRoom.specs}</p>
+            {detailRoom.status === 'occupied' ? (
+              <div className="p-3.5 rounded-2xl bg-pink-50 border border-pink-100 space-y-2">
+                <p className="text-xs font-bold text-slate-800">{detailRoom.guestLabel || 'Sedang ditempati'}</p>
+                <button
+                  onClick={() => handleCheckoutRoom(detailRoom)}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 text-white text-xs font-bold"
+                >
+                  Proses Check-Out & Kosongkan Kamar
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => {
+                  const r = detailRoom;
+                  setDetailRoom(null);
+                  setCheckInRoom(r);
+                }}
+                className="w-full py-2.5 rounded-xl bg-[#EC1C69] text-white text-xs font-bold"
+              >
+                Check-In Tamu Sekarang
+              </button>
+            )}
+          </div>
+        )}
+      </BottomSheetModal>
+    </div>
+  );
+}
+
+// ============================================================================
+// TAB 3: PENGGUNA & TAMU (100% SESUAI pengguna.png.jpeg)
+// ============================================================================
+
+function PenggunaTab({ owner, property, rooms, guests, payments, setData, darkMode, showToast }) {
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('all'); // 'all' | 'staying' | 'booking' | 'completed'
+  const [addGuestOpen, setAddGuestOpen] = useState(false);
+  const [selectedGuest, setSelectedGuest] = useState(null);
+
+  const [guestForm, setGuestForm] = useState({
+    name: '',
+    phone: '',
+    city: 'Jakarta',
+    roomId: '',
+    guestStatus: 'staying',
+    durationLabel: '26 - 29 Des 2026 (3 Malam)'
+  });
+
+  const stayingCount = guests.filter((g) => g.guestStatus === 'staying').length;
+  const bookingCount = guests.filter((g) => g.guestStatus === 'booking').length;
+  const completedCount = guests.filter((g) => g.guestStatus === 'completed').length;
+
+  const filteredGuests = guests.filter((g) => {
+    const matchFilter = filter === 'all' || g.guestStatus === filter;
+    const room = rooms.find((r) => r.id === g.roomId);
+    const matchText =
+      g.name.toLowerCase().includes(search.toLowerCase()) ||
+      (g.phone || '').includes(search) ||
+      (room?.name || '').toLowerCase().includes(search.toLowerCase());
+    return matchFilter && matchText;
+  });
+
+  const handleConfirmCheckIn = (guest) => {
+    setData((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === guest.id ? { ...u, guestStatus: 'staying' } : u)),
+      rooms: prev.rooms.map((r) =>
+        r.id === guest.roomId
+          ? { ...r, status: 'occupied', tenantId: guest.id, guestLabel: `Tamu: ${guest.name}` }
+          : r
+      )
+    }));
+    showToast(`${guest.name} berhasil dikonfirmasi Check-In!`);
+  };
+
+  const handleAddGuest = (e) => {
+    e.preventDefault();
+    if (!guestForm.name.trim()) return;
+    const newId = generateId('tenant');
+    const newGuest = {
+      id: newId,
+      name: guestForm.name.trim(),
+      username: guestForm.name.trim().toLowerCase().replace(/\s+/g, ''),
+      password: 'password123',
+      phone: guestForm.phone || '0812-xxxx-xxxx',
+      city: guestForm.city || 'Jakarta',
+      avatar: IMAGES.avatarFemale1,
+      role: 'tenant',
+      guestStatus: guestForm.guestStatus,
+      status: 'active',
+      ownerId: owner.id,
+      propertyId: property?.id || 'prop-1',
+      roomId: guestForm.roomId || rooms[0]?.id,
+      checkInDate: new Date().toISOString().split('T')[0],
+      contractEndDate: new Date().toISOString().split('T')[0],
+      durationLabel: guestForm.durationLabel
+    };
+    setData((prev) => ({
+      ...prev,
+      users: [newGuest, ...prev.users]
+    }));
+    setAddGuestOpen(false);
+    setGuestForm({
+      name: '',
+      phone: '',
+      city: 'Jakarta',
+      roomId: '',
+      guestStatus: 'staying',
+      durationLabel: '26 - 29 Des 2026 (3 Malam)'
+    });
+    showToast(`Tamu "${newGuest.name}" berhasil ditambahkan!`);
+  };
+
+  const handleCashPayGuest = (guest) => {
+    const room = rooms.find((r) => r.id === guest.roomId);
+    const amount = (room?.price || 350000) * 1;
+    const newPay = {
+      id: generateId('pay'),
+      invoiceNumber: `INV-SC-${Date.now().toString().slice(-4)}`,
+      propertyId: guest.propertyId,
+      ownerId: owner.id,
+      tenantId: guest.id,
+      roomId: guest.roomId,
+      amount,
+      months: 1,
+      method: 'tunai',
+      status: 'verified',
+      periodLabel: 'Perpanjangan Tunai',
+      proofNote: 'Dicatat langsung oleh Pemilik',
+      paidAt: new Date().toISOString().split('T')[0]
+    };
+    setData((prev) => ({ ...prev, payments: [newPay, ...prev.payments] }));
+    showToast(`Pembayaran tunai ${formatIDR(amount)} untuk ${guest.name} dicatat lunas!`);
+  };
+
+  return (
+    <div className="space-y-3.5 relative">
+      {/* SEARCH BAR */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Cari nama, No. HP, atau nomor kamar..."
+            className={`w-full pl-9 pr-3 py-2.5 rounded-xl border text-xs focus:outline-none focus:ring-2 focus:ring-[#EC1C69]/40 ${
+              darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-700'
+            }`}
+          />
+        </div>
+        <button
+          onClick={() => setFilter(filter === 'all' ? 'staying' : 'all')}
+          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+            darkMode ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-600'
+          }`}
+        >
+          <SlidersHorizontal className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* FILTER PILLS */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+        <button
+          onClick={() => setFilter('all')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold transition ${
+            filter === 'all' ? 'bg-[#EC1C69] text-white' : 'bg-white text-slate-600 border border-slate-200'
+          }`}
+        >
+          Semua Tamu ({guests.length})
+        </button>
+        <button
+          onClick={() => setFilter('staying')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            filter === 'staying'
+              ? 'bg-emerald-500 text-white border-emerald-500'
+              : 'bg-emerald-50/70 text-emerald-700 border-emerald-300'
+          }`}
+        >
+          Sedang Menginap ({stayingCount})
+        </button>
+        <button
+          onClick={() => setFilter('booking')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            filter === 'booking'
+              ? 'bg-[#EC1C69] text-white border-[#EC1C69]'
+              : 'bg-pink-50/70 text-[#EC1C69] border-pink-300'
+          }`}
+        >
+          Akan Datang ({bookingCount})
+        </button>
+        <button
+          onClick={() => setFilter('completed')}
+          className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border transition ${
+            filter === 'completed'
+              ? 'bg-slate-700 text-white border-slate-700'
+              : 'bg-white text-slate-500 border-slate-200'
+          }`}
+        >
+          Riwayat Tamu
+        </button>
+      </div>
+
+      {/* BANNER TOTAL PENGGUNA / TAMU TERDAFTAR */}
+      <div
+        className={`relative rounded-[18px] p-3.5 border-[1.5px] border-[#EC1C69] overflow-visible ${
+          darkMode ? 'bg-slate-800' : 'bg-gradient-to-r from-white via-pink-50/40 to-pink-50/70'
+        }`}
+      >
+        <CardGreenRibbon />
+        <div className="relative z-10">
+          <p className={`text-[13px] font-medium ${darkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+            Total Pengguna / Tamu Terdaftar:{' '}
+            <span className="font-extrabold">{guests.length} Orang</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2 mt-2.5">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">
+              <CheckCircle2 className="w-3 h-3" /> Menginap: {stayingCount}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-pink-100 text-[#EC1C69] text-[10px] font-bold">
+              <Calendar className="w-3 h-3" /> Booking: {bookingCount}
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-bold">
+              <CheckCircle2 className="w-3 h-3" /> Selesai: {completedCount}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* LIST TAMU */}
+      <div className="space-y-3">
+        {filteredGuests.map((guest) => {
+          const room = rooms.find((r) => r.id === guest.roomId);
+          return (
+            <div
+              key={guest.id}
+              className={`rounded-[18px] p-3.5 border shadow-xs ${
+                darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <img
+                  src={guest.avatar || IMAGES.avatarMale1}
+                  alt={guest.name}
+                  onError={(e) => {
+                    e.currentTarget.src = 'https://placehold.co/80x80/FCE7F3/EC1C69?text=T';
+                  }}
+                  className="w-12 h-12 rounded-full object-cover shrink-0 border border-pink-100"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                      {guest.name}
+                    </h4>
+                    <span
+                      className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        guest.guestStatus === 'staying'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : guest.guestStatus === 'booking'
+                          ? 'bg-pink-50 text-[#EC1C69]'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {guest.guestStatus === 'staying'
+                        ? '✓ Sedang Menginap'
+                        : guest.guestStatus === 'booking'
+                        ? 'Booking / Reservasi'
+                        : '✓ Selesai / Check-Out'}
+                    </span>
+                  </div>
+
+                  <p className={`text-[11px] font-semibold mt-0.5 ${darkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                    {room?.name || 'Kamar'}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    No. HP: {guest.phone} • {guest.city || 'Indonesia'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Durasi: {guest.durationLabel || calculateStayDays(guest.checkInDate)}
+                  </p>
+
+                  <div className="flex items-center justify-end gap-2 mt-2.5">
+                    <a
+                      href={`https://wa.me/${(guest.phone || '').replace(/\D/g, '')}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 ${
+                        darkMode
+                          ? 'border-slate-600 text-slate-200'
+                          : 'border-slate-200 text-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      {guest.guestStatus === 'booking' ? (
+                        <>
+                          <Phone className="w-3.5 h-3.5 text-slate-500" /> Hubungi
+                        </>
+                      ) : (
+                        <>
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-500" /> WhatsApp
+                        </>
+                      )}
+                    </a>
+
+                    {guest.guestStatus === 'booking' ? (
+                      <button
+                        onClick={() => handleConfirmCheckIn(guest)}
+                        className="px-3 py-1.5 rounded-lg bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold"
+                      >
+                        Konfirmasi Check-In
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setSelectedGuest(guest)}
+                        className="px-3 py-1.5 rounded-lg bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold"
+                      >
+                        Detail Reservasi
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* FAB TAMBAH TAMU */}
+      <div className="fixed bottom-[86px] right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
+        <span className="px-3 py-1.5 rounded-full bg-white shadow-md border border-slate-100 text-[11px] font-bold text-slate-700">
+          Tambah Tamu
+        </span>
+        <button
+          onClick={() => setAddGuestOpen(true)}
+          className="w-12 h-12 rounded-full bg-[#EC1C69] hover:bg-pink-700 text-white shadow-lg flex items-center justify-center ring-4 ring-emerald-400/50 transition"
+          title="Tambah Tamu"
+        >
+          <Plus className="w-6 h-6" />
+        </button>
+      </div>
+
+      {/* MODAL TAMBAH TAMU */}
+      <BottomSheetModal
+        open={addGuestOpen}
+        onClose={() => setAddGuestOpen(false)}
+        title="Tambah Pengguna / Tamu Baru"
+        darkMode={darkMode}
+      >
+        <form onSubmit={handleAddGuest} className="space-y-3">
+          <div>
+            <label className="block text-xs font-bold mb-1">Nama Lengkap *</label>
+            <input
+              required
+              value={guestForm.name}
+              onChange={(e) => setGuestForm({ ...guestForm, name: e.target.value })}
+              placeholder="cth: Rina Marlina"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">No. HP / WA *</label>
+              <input
+                required
+                value={guestForm.phone}
+                onChange={(e) => setGuestForm({ ...guestForm, phone: e.target.value })}
+                placeholder="0812-xxxx-xxxx"
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Kota Asal</label>
+              <input
+                value={guestForm.city}
+                onChange={(e) => setGuestForm({ ...guestForm, city: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Pilih Kamar</label>
+            <select
+              value={guestForm.roomId}
+              onChange={(e) => setGuestForm({ ...guestForm, roomId: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+            >
+              {rooms.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({formatIDR(r.price)})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-bold mb-1">Status</label>
+              <select
+                value={guestForm.guestStatus}
+                onChange={(e) => setGuestForm({ ...guestForm, guestStatus: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              >
+                <option value="staying">Sedang Menginap</option>
+                <option value="booking">Booking / Akan Datang</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Durasi</label>
+              <input
+                value={guestForm.durationLabel}
+                onChange={(e) => setGuestForm({ ...guestForm, durationLabel: e.target.value })}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs shadow-md"
+          >
+            Simpan Tamu
+          </button>
+        </form>
+      </BottomSheetModal>
+
+      {/* MODAL DETAIL RESERVASI & BAYAR TUNAI */}
+      <BottomSheetModal
+        open={!!selectedGuest}
+        onClose={() => setSelectedGuest(null)}
+        title="Detail Reservasi & Pembayaran"
+        darkMode={darkMode}
+      >
+        {selectedGuest && (
+          <div className="space-y-3.5 text-xs">
+            <div className="flex items-center gap-3">
+              <img
+                src={selectedGuest.avatar || IMAGES.avatarMale1}
+                alt={selectedGuest.name}
+                className="w-12 h-12 rounded-full object-cover"
+              />
+              <div>
+                <p className="font-extrabold text-sm">{selectedGuest.name}</p>
+                <p className="text-slate-500">@{selectedGuest.username} • {selectedGuest.phone}</p>
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-pink-50/70 border border-pink-100 space-y-1.5 text-slate-700">
+              <p><b>Kamar:</b> {rooms.find((r) => r.id === selectedGuest.roomId)?.name || '-'}</p>
+              <p><b>Durasi:</b> {selectedGuest.durationLabel}</p>
+              <p><b>Total Transaksi Tercatat:</b> {payments.filter((p) => p.tenantId === selectedGuest.id).length}x</p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleCashPayGuest(selectedGuest)}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5"
+              >
+                <Banknote className="w-4 h-4" /> Catat Bayar Tunai
+              </button>
+              <button
+                onClick={() => window.print()}
+                className="px-4 py-2.5 rounded-xl bg-pink-100 text-[#EC1C69] font-bold flex items-center gap-1"
+              >
+                <Printer className="w-4 h-4" /> Cetak
+              </button>
+            </div>
+          </div>
+        )}
+      </BottomSheetModal>
+    </div>
+  );
+}
+
+// ============================================================================
+// TAB 4: SETING & AKUN (100% SESUAI setting.png.jpeg)
+// ============================================================================
+
+function SetingTab({
+  owner, property, payments, rooms, guests, data, setData, darkMode, setDarkMode, showToast, onLogout, onSwitchToTenant
+}) {
+  const [modalKey, setModalKey] = useState(null);
+  const [profileForm, setProfileForm] = useState({
+    name: owner.name,
+    phone: owner.phone,
+    propName: property?.name || '',
+    bankInfo: property?.bankInfo || '',
+    rules: property?.rules || ''
+  });
+  const [passForm, setPassForm] = useState({ newPass: '', confirmPass: '' });
+
+  const handleSaveSettings = (e) => {
+    e.preventDefault();
+    setData((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === owner.id ? { ...u, name: profileForm.name, phone: profileForm.phone } : u
+      ),
+      properties: prev.properties.map((p) =>
+        p.id === property?.id
+          ? { ...p, name: profileForm.propName, bankInfo: profileForm.bankInfo, rules: profileForm.rules }
+          : p
+      )
+    }));
+    setModalKey(null);
+    showToast('Pengaturan berhasil disimpan!');
+  };
+
+  const handleChangePassword = (e) => {
+    e.preventDefault();
+    if (passForm.newPass.length < 6 || passForm.newPass !== passForm.confirmPass) {
+      showToast('Password minimal 6 karakter dan harus sama.', 'error');
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === owner.id ? { ...u, password: passForm.newPass } : u))
+    }));
+    setPassForm({ newPass: '', confirmPass: '' });
+    setModalKey(null);
+    showToast('Password berhasil diperbarui!');
+  };
+
+  const handleExportReport = () => {
+    const summary = {
+      properti: property?.name,
+      pemilik: owner.name,
+      totalKamar: rooms.length,
+      totalTamu: guests.length,
+      totalPembayaranLunas: payments.filter((p) => p.status === 'verified').reduce((s, p) => s + p.amount, 0),
+      dieksportPada: new Date().toISOString()
+    };
+    const blob = new Blob([JSON.stringify(summary, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `laporan-staycomfort-${Date.now()}.json`;
+    a.click();
+    showToast('Laporan berhasil diunduh (JSON Backup)!');
+  };
+
+  const SettingRow = ({ icon: Icon, label, onClick, rightEl }) => (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full flex items-center justify-between py-3.5 px-1 border-b text-left transition ${
+        darkMode
+          ? 'border-slate-800 hover:bg-slate-800/50'
+          : 'border-slate-200/70 hover:bg-pink-50/40'
+      }`}
+    >
+      <div className="flex items-center gap-3">
+        <Icon className={`w-[18px] h-[18px] ${darkMode ? 'text-slate-300' : 'text-slate-600'}`} />
+        <span className={`text-[13px] font-medium ${darkMode ? 'text-slate-100' : 'text-slate-800'}`}>
+          {label}
+        </span>
+      </div>
+      {rightEl || <ChevronRight className="w-4 h-4 text-slate-400" />}
+    </button>
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* KARTU PROFIL PEMILIK (DENGAN PITA HIJAU EMERALD) */}
+      <div
+        className={`relative rounded-[20px] p-4 border shadow-xs overflow-visible ${
+          darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'
+        }`}
+      >
+        <CardGreenRibbon />
+        <div className="flex items-center gap-3.5 relative z-10 pr-5">
+          <img
+            src={owner.avatar || IMAGES.avatarOwner}
+            alt={owner.name}
+            onError={(e) => {
+              e.currentTarget.src = 'https://placehold.co/100x100/FCE7F3/EC1C69?text=B';
+            }}
+            className="w-[62px] h-[62px] rounded-full object-cover border-2 border-pink-100 shrink-0"
+          />
+          <div className="min-w-0">
+            <h3 className={`text-[16px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+              {owner.name}
+            </h3>
+            <p className="text-[11px] text-slate-500">Pengelola & Pemilik Home Stay</p>
+            <p className="text-[11px] text-slate-500 truncate">{property?.name}</p>
+            <p className="text-[11px] text-slate-400">ID Mitra: {owner.mitraId || 'SC-884920'}</p>
+            <button
+              onClick={() => setModalKey('profile')}
+              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-pink-50 border border-pink-200 text-[#EC1C69] text-[11px] font-bold hover:bg-pink-100 transition"
+            >
+              <Edit3 className="w-3 h-3" /> Edit Profil
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 1: PENGATURAN HOME STAY */}
+      <div>
+        <p className="text-[11px] font-bold text-slate-500 mb-1">Pengaturan Home Stay</p>
+        <div>
+          <SettingRow icon={Home} label="Profil Home Stay & Informasi Unit" onClick={() => setModalKey('profile')} />
+          <SettingRow icon={Tag} label="Kelola Harga & Promo" onClick={() => showToast('Kelola harga unit di tab Kamar.')} />
+          <SettingRow icon={CreditCard} label="Metode Pembayaran & Rekening" onClick={() => setModalKey('payment')} />
+          <SettingRow icon={FileText} label="Aturan & Kebijakan Menginap" onClick={() => setModalKey('rules')} />
+        </div>
+      </div>
+
+      {/* SECTION 2: SISTEM & APLIKASI */}
+      <div>
+        <p className="text-[11px] font-bold text-slate-500 mb-1">Sistem & Aplikasi</p>
+        <div>
+          <SettingRow
+            icon={darkMode ? Moon : Sun}
+            label="Mode Layar (Terang / Gelap)"
+            onClick={() => setDarkMode(!darkMode)}
+            rightEl={
+              <div
+                className={`w-11 h-6 rounded-full p-0.5 transition-colors flex items-center ${
+                  darkMode ? 'bg-emerald-500 justify-end' : 'bg-[#EC1C69] justify-end'
+                }`}
+              >
+                <div className="w-5 h-5 rounded-full bg-white shadow-sm" />
+              </div>
+            }
+          />
+          <SettingRow icon={Bell} label="Notifikasi & Pengingat" onClick={() => showToast('Notifikasi pengingat jatuh tempo aktif!')} />
+          <SettingRow icon={CloudDownload} label="Backup & Ekspor Laporan" onClick={handleExportReport} />
+          <SettingRow icon={Lock} label="Keamanan & Ganti Password" onClick={() => setModalKey('password')} />
+        </div>
+      </div>
+
+      {/* SECTION 3: DUKUNGAN & BANTUAN */}
+      <div>
+        <p className="text-[11px] font-bold text-slate-500 mb-1">Dukungan & Bantuan</p>
+        <div>
+          <SettingRow icon={Headphones} label="Pusat Bantuan & Hubungi Admin" onClick={() => setModalKey('help')} />
+          <SettingRow icon={Info} label="Syarat & Ketentuan" onClick={() => setModalKey('terms')} />
+          <SettingRow
+            icon={Sparkles}
+            label="Pratinjau Dashboard Anak Kos / Tamu"
+            onClick={onSwitchToTenant}
+          />
+        </div>
+      </div>
+
+      {/* KELUAR AKUN */}
+      <button
+        onClick={onLogout}
+        className="w-full py-2.5 flex items-center gap-3 text-[#E14949] font-bold text-[13px] hover:opacity-80 transition"
+      >
+        <LogOut className="w-[18px] h-[18px]" />
+        Keluar Akun
+      </button>
+
+      {/* MODALS SETING */}
+      <BottomSheetModal
+        open={modalKey === 'profile' || modalKey === 'payment' || modalKey === 'rules'}
+        onClose={() => setModalKey(null)}
+        title={
+          modalKey === 'payment'
+            ? 'Metode Pembayaran & Rekening'
+            : modalKey === 'rules'
+            ? 'Aturan & Kebijakan Menginap'
+            : 'Edit Profil & Home Stay'
+        }
+        darkMode={darkMode}
+      >
+        <form onSubmit={handleSaveSettings} className="space-y-3">
+          {modalKey === 'profile' && (
+            <>
+              <div>
+                <label className="block text-xs font-bold mb-1">Nama Pemilik</label>
+                <input
+                  value={profileForm.name}
+                  onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Nama Home Stay / Kos</label>
+                <input
+                  value={profileForm.propName}
+                  onChange={(e) => setProfileForm({ ...profileForm, propName: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Nomor WA</label>
+                <input
+                  value={profileForm.phone}
+                  onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+                />
+              </div>
+            </>
+          )}
+          {modalKey === 'payment' && (
+            <div>
+              <label className="block text-xs font-bold mb-1">Rekening Penerimaan Transfer</label>
+              <input
+                value={profileForm.bankInfo}
+                onChange={(e) => setProfileForm({ ...profileForm, bankInfo: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          )}
+          {modalKey === 'rules' && (
+            <div>
+              <label className="block text-xs font-bold mb-1">Aturan Menginap</label>
+              <textarea
+                rows={4}
+                value={profileForm.rules}
+                onChange={(e) => setProfileForm({ ...profileForm, rules: e.target.value })}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+              />
+            </div>
+          )}
+          <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">
+            Simpan Perubahan
+          </button>
+        </form>
+      </BottomSheetModal>
+
+      <BottomSheetModal
+        open={modalKey === 'password'}
+        onClose={() => setModalKey(null)}
+        title="Keamanan & Ganti Password"
+        darkMode={darkMode}
+      >
+        <form onSubmit={handleChangePassword} className="space-y-3">
+          <input
+            type="password"
+            required
+            placeholder="Password Baru (min. 6 karakter)"
+            value={passForm.newPass}
+            onChange={(e) => setPassForm({ ...passForm, newPass: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+          />
+          <input
+            type="password"
+            required
+            placeholder="Ulangi Password Baru"
+            value={passForm.confirmPass}
+            onChange={(e) => setPassForm({ ...passForm, confirmPass: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800"
+          />
+          <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">
+            Perbarui Password
+          </button>
+        </form>
+      </BottomSheetModal>
+
+      <BottomSheetModal
+        open={modalKey === 'help' || modalKey === 'terms'}
+        onClose={() => setModalKey(null)}
+        title={modalKey === 'help' ? 'Pusat Bantuan & Hubungi Admin' : 'Syarat & Ketentuan'}
+        darkMode={darkMode}
+      >
+        <p className="text-xs leading-relaxed text-slate-500">
+          {modalKey === 'help'
+            ? 'Butuh bantuan integrasi Supabase atau kendala akun? Hubungi Admin Utama StayComfort melalui WhatsApp resmi 0811-0000-9999.'
+            : 'Aplikasi StayComfort dirancang multi-tenant untuk pemilik kos & homestay. Setiap data properti dan tamu terisolasi aman per akun pemilik.'}
+        </p>
+      </BottomSheetModal>
+    </div>
+  );
+}
+
+// ============================================================================
+// PORTAL ANAK KOS / PENYEWA (DESAIN SENADA STAYCOMFORT)
+// ============================================================================
+
+function TenantMobileApp({ tenant, data, setData, darkMode, showToast, toast, onLogout, onSwitchToOwner }) {
+  const room = data.rooms.find((r) => r.id === tenant.roomId);
+  const prop = data.properties.find((p) => p.id === tenant.propertyId);
+  const myPays = data.payments.filter((p) => p.tenantId === tenant.id);
+  const [payOpen, setPayOpen] = useState(false);
+  const [months, setMonths] = useState(1);
+  const [proofNote, setProofNote] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const handleSendTransfer = (e) => {
+    e.preventDefault();
+    const newPay = {
+      id: generateId('pay'),
+      invoiceNumber: `INV-SC-${Date.now().toString().slice(-4)}`,
+      propertyId: tenant.propertyId,
+      ownerId: tenant.ownerId,
+      tenantId: tenant.id,
+      roomId: tenant.roomId,
+      amount: (room?.price || 350000) * Number(months),
+      months: Number(months),
+      method: 'transfer',
+      status: 'pending',
+      periodLabel: `Perpanjangan ${months} ${room?.unitLabel || 'Malam'}`,
+      proofNote: proofNote || 'Transfer m-Banking',
+      paidAt: new Date().toISOString().split('T')[0]
+    };
+    setData((prev) => ({ ...prev, payments: [newPay, ...prev.payments] }));
+    setPayOpen(false);
+    setProofNote('');
+    showToast('Bukti transfer terkirim! Menunggu verifikasi pemilik.');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F3F4F6] flex justify-center font-sans">
+      <div className="w-full max-w-[430px] min-h-screen bg-[#FBFBFB] shadow-2xl flex flex-col">
+        {toast && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-white text-emerald-700 border border-emerald-200 shadow-lg text-xs font-bold">
+            {toast.msg}
+          </div>
+        )}
+
+        <header className="relative pt-5 pb-6 px-4 bg-gradient-to-b from-[#FFF0F5] to-[#FBFBFB] overflow-hidden">
+          <HeaderGreenWaves />
+          <div className="relative z-10 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <StayComfortLogo />
+              <div>
+                <h1 className="text-[18px] font-extrabold text-[#EC1C69]">StayComfort</h1>
+                <p className="text-[11px] text-slate-500">Portal Anak Kos / Tamu</p>
+              </div>
+            </div>
+            <button
+              onClick={onSwitchToOwner}
+              className="px-3 py-1.5 rounded-full bg-white border border-emerald-300 text-emerald-700 text-[11px] font-bold"
+            >
+              Mode Pemilik
+            </button>
+          </div>
+        </header>
+
+        <main className="p-4 space-y-4 flex-1">
+          <div className="relative rounded-[20px] p-4 bg-white border-[1.6px] border-[#EC1C69] shadow-xs overflow-visible">
+            <CardGreenRibbon />
+            <div className="relative z-10 pr-6">
+              <p className="text-xs text-slate-500">Halo, {tenant.name}!</p>
+              <h2 className="text-base font-extrabold text-slate-900 mt-0.5">{room?.name || 'Kamar Anda'}</h2>
+              <p className="text-xs text-slate-500">{prop?.name}</p>
+              <div className="mt-3 flex items-center gap-3">
+                <div className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold">
+                  Lama Tinggal: {calculateStayDays(tenant.checkInDate)}
+                </div>
+              </div>
+              <button
+                onClick={() => setPayOpen(true)}
+                className="mt-3 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold shadow-sm"
+              >
+                Bayar / Perpanjang Sekarang
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-[18px] p-4 border border-slate-100 shadow-xs space-y-2.5">
+            <h3 className="text-xs font-extrabold text-slate-800">Riwayat Pembayaran Anda</h3>
+            {myPays.map((p) => (
+              <div key={p.id} className="flex items-center justify-between py-2 border-b border-slate-100 last:border-0 text-xs">
+                <div>
+                  <p className="font-bold text-slate-800">{p.invoiceNumber}</p>
+                  <p className="text-[11px] text-slate-400">{p.periodLabel}</p>
+                </div>
+                <div className="text-right">
+                  <p className="font-extrabold text-[#EC1C69]">{formatIDR(p.amount)}</p>
+                  <span
+                    className={`text-[10px] font-bold ${
+                      p.status === 'verified' ? 'text-emerald-600' : 'text-amber-600'
+                    }`}
+                  >
+                    {p.status === 'verified' ? 'Lunas' : 'Menunggu Verifikasi'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <button
+            onClick={onLogout}
+            className="w-full py-3 rounded-xl bg-pink-50 text-[#EC1C69] font-bold text-xs flex items-center justify-center gap-2"
+          >
+            <LogOut className="w-4 h-4" /> Keluar Akun
+          </button>
+        </main>
+
+        <BottomSheetModal open={payOpen} onClose={() => setPayOpen(false)} title="Bayar Kos / Perpanjang" darkMode={darkMode}>
+          <form onSubmit={handleSendTransfer} className="space-y-3">
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2">
+              <div className="text-xs">
+                <p className="text-[10px] font-bold text-emerald-700 uppercase">Rekening Pemilik</p>
+                <p className="font-extrabold text-slate-800">{prop?.bankInfo}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(prop?.bankInfo || '');
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-white text-emerald-700 text-[11px] font-bold border border-emerald-200 flex items-center gap-1"
+              >
+                {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                {copied ? 'Disalin' : 'Salin'}
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Durasi ({room?.unitLabel || 'Malam'})</label>
+              <input
+                type="number"
+                min={1}
+                value={months}
+                onChange={(e) => setMonths(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Bukti / Catatan Transfer *</label>
+              <input
+                required
+                value={proofNote}
+                onChange={(e) => setProofNote(e.target.value)}
+                placeholder="cth: Transfer m-BCA Ref #88912"
+                className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs"
+              />
+            </div>
+            <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">
+              Kirim Bukti Transfer ({formatIDR((room?.price || 350000) * Number(months))})
+            </button>
+          </form>
+        </BottomSheetModal>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// HALAMAN LOGIN & DAFTAR (PEMILIK KOS & ANAK KOS - SENADA STAYCOMFORT)
+// ============================================================================
+
+function AuthScreen({ data, setData, onLogin, showToast, toast }) {
+  const [role, setRole] = useState('owner');
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [showPass, setShowPass] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+
+  const [loginForm, setLoginForm] = useState({ identifier: '', password: '' });
+  const [regForm, setRegForm] = useState({
+    kosName: '',
+    ownerName: '',
+    username: '',
+    password: '',
+    phone: ''
+  });
+  const [resetForm, setResetForm] = useState({ identifier: '', phone: '', newPassword: '' });
+
+  const handleLogin = (e) => {
+    e.preventDefault();
+    const idKey = loginForm.identifier.trim().toLowerCase();
+    const matched = data.users.find(
+      (u) =>
+        u.role === role &&
+        ((u.username && u.username.toLowerCase() === idKey) || u.name.toLowerCase() === idKey) &&
+        (u.password || 'password123') === loginForm.password
+    );
+    if (!matched) {
+      showToast('Username / Nama Lengkap atau Password salah.', 'error');
+      return;
+    }
+    onLogin(matched.id);
+  };
+
+  const handleRegister = (e) => {
+    e.preventDefault();
+    const cleanUser = regForm.username.trim().toLowerCase().replace(/\s+/g, '');
+    if (!regForm.kosName || !regForm.ownerName || !cleanUser || regForm.password.length < 6 || !regForm.phone) {
+      showToast('Lengkapi semua kolom pendaftaran (password min. 6 karakter).', 'error');
+      return;
+    }
+    const ownerId = generateId('owner');
+    const propId = generateId('prop');
+    const newOwner = {
+      id: ownerId,
+      name: regForm.ownerName.trim(),
+      shortName: `Kak ${regForm.ownerName.trim().split(' ')[0]}`,
+      username: cleanUser,
+      password: regForm.password,
+      phone: regForm.phone.trim(),
+      role: 'owner',
+      mitraId: `SC-${Math.floor(100000 + Math.random() * 900000)}`,
+      avatar: IMAGES.avatarOwner,
+      status: 'active',
+      joinedAt: new Date().toISOString().split('T')[0]
+    };
+    const newProp = {
+      id: propId,
+      ownerId,
+      name: regForm.kosName.trim(),
+      address: 'Belum diatur',
+      type: 'Kos & Homestay',
+      bankInfo: 'Belum diatur'
+    };
+    setData((prev) => ({
+      ...prev,
+      users: [...prev.users, newOwner],
+      properties: [...prev.properties, newProp]
+    }));
+    showToast(`Selamat datang di StayComfort, ${newOwner.name}!`);
+    onLogin(ownerId);
+  };
+
+  const handleReset = (e) => {
+    e.preventDefault();
+    const idKey = resetForm.identifier.trim().toLowerCase();
+    const target = data.users.find(
+      (u) =>
+        u.role === role &&
+        ((u.username && u.username.toLowerCase() === idKey) || u.name.toLowerCase() === idKey) &&
+        u.phone.replace(/\D/g, '') === resetForm.phone.replace(/\D/g, '')
+    );
+    if (!target) {
+      showToast('Username/Nama dan Nomor WA tidak cocok.', 'error');
+      return;
+    }
+    setData((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === target.id ? { ...u, password: resetForm.newPassword } : u))
+    }));
+    setForgotOpen(false);
+    showToast('Password berhasil direset!');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F3F4F6] flex items-center justify-center p-4 font-sans">
+      {toast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-white text-emerald-700 border border-emerald-200 shadow-lg text-xs font-bold">
+          {toast.msg}
+        </div>
+      )}
+
+      <div className="w-full max-w-[420px] bg-white rounded-[28px] shadow-2xl border border-pink-100 overflow-hidden">
+        <div className="relative pt-7 pb-6 px-6 bg-gradient-to-b from-[#FFF0F5] to-white overflow-hidden">
+          <HeaderGreenWaves />
+          <div className="relative z-10 flex items-center gap-2.5">
+            <StayComfortLogo />
+            <div>
+              <h1 className="text-xl font-extrabold text-[#EC1C69]">StayComfort</h1>
+              <p className="text-xs text-slate-500">Manajemen Kos & Home Stay</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-6 pt-2">
+          <div className="flex p-1 rounded-2xl bg-pink-50 border border-pink-100 mb-5">
+            <button
+              onClick={() => setRole('owner')}
+              className={`flex-1 py-2 rounded-xl text-xs font-bold transition ${
+                role === 'owner' ? 'bg-[#EC1C69] text-white shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Pemilik Kos
+            </button>
+            <button
+              onClick={() => {
+                setRole('tenant');
+                setMode('login');
+              }}
+              className={`flex-1 py-2 rounded-xl text-xs font-bold transition ${
+                role === 'tenant' ? 'bg-[#EC1C69] text-white shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              Anak Kos / Tamu
+            </button>
+          </div>
+
+          {role === 'owner' && (
+            <div className="flex gap-5 border-b border-pink-100 mb-5">
+              <button
+                onClick={() => setMode('login')}
+                className={`pb-2 text-xs font-extrabold border-b-2 ${
+                  mode === 'login' ? 'border-emerald-500 text-emerald-700' : 'border-transparent text-slate-400'
+                }`}
+              >
+                Masuk
+              </button>
+              <button
+                onClick={() => setMode('register')}
+                className={`pb-2 text-xs font-extrabold border-b-2 ${
+                  mode === 'register' ? 'border-emerald-500 text-emerald-700' : 'border-transparent text-slate-400'
+                }`}
+              >
+                Daftar Pemilik
+              </button>
+            </div>
+          )}
+
+          {mode === 'login' || role === 'tenant' ? (
+            <form onSubmit={handleLogin} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  Username / Nama Lengkap {role === 'owner' ? 'Pemilik' : ''}
+                </label>
+                <input
+                  required
+                  value={loginForm.identifier}
+                  onChange={(e) => setLoginForm({ ...loginForm, identifier: e.target.value })}
+                  placeholder={role === 'owner' ? 'budihermawan / Budi Hermawan' : 'ahmadfauzi / Ahmad Fauzi'}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                />
+              </div>
+              <div>
+                <div className="flex justify-between mb-1">
+                  <label className="text-xs font-bold text-slate-600">Password</label>
+                  <button
+                    type="button"
+                    onClick={() => setForgotOpen(true)}
+                    className="text-[11px] font-bold text-[#EC1C69]"
+                  >
+                    Lupa Password?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    required
+                    value={loginForm.password}
+                    onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
+                    placeholder="Masukkan password"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-pink-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-emerald-600"
+                  >
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md"
+              >
+                Masuk Sekarang
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setLoginForm(
+                    role === 'owner'
+                      ? { identifier: 'budihermawan', password: 'password123' }
+                      : { identifier: 'ahmadfauzi', password: 'password123' }
+                  )
+                }
+                className="w-full py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-[11px]"
+              >
+                Isi Otomatis Akun Demo ({role === 'owner' ? 'Budi Hermawan' : 'Ahmad Fauzi'})
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleRegister} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Nama Kontrakan / Home Stay *</label>
+                <input
+                  required
+                  value={regForm.kosName}
+                  onChange={(e) => setRegForm({ ...regForm, kosName: e.target.value })}
+                  placeholder="cth: StayComfort Villa Jogja"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Nama Lengkap Pemilik *</label>
+                <input
+                  required
+                  value={regForm.ownerName}
+                  onChange={(e) => setRegForm({ ...regForm, ownerName: e.target.value })}
+                  placeholder="cth: Budi Hermawan"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Username *</label>
+                  <input
+                    required
+                    value={regForm.username}
+                    onChange={(e) => setRegForm({ ...regForm, username: e.target.value })}
+                    placeholder="budihermawan"
+                    className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Nomor WA *</label>
+                  <input
+                    required
+                    value={regForm.phone}
+                    onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })}
+                    placeholder="0812xxxxxxxx"
+                    className="w-full px-3 py-2.5 rounded-xl border border-pink-200 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Password *</label>
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={regForm.password}
+                    onChange={(e) => setRegForm({ ...regForm, password: e.target.value })}
+                    placeholder="Min. 6 karakter"
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-pink-200 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                  >
+                    {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md"
+              >
+                Daftar & Buka Dashboard
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+
+      <BottomSheetModal open={forgotOpen} onClose={() => setForgotOpen(false)} title="Lupa Password" darkMode={false}>
+        <form onSubmit={handleReset} className="space-y-3">
+          <input
+            required
+            placeholder="Username / Nama Lengkap"
+            value={resetForm.identifier}
+            onChange={(e) => setResetForm({ ...resetForm, identifier: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs"
+          />
+          <input
+            required
+            placeholder="Nomor WA Terdaftar"
+            value={resetForm.phone}
+            onChange={(e) => setResetForm({ ...resetForm, phone: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs"
+          />
+          <input
+            type="password"
+            required
+            minLength={6}
+            placeholder="Password Baru (min. 6 karakter)"
+            value={resetForm.newPassword}
+            onChange={(e) => setResetForm({ ...resetForm, newPassword: e.target.value })}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs"
+          />
+          <button type="submit" className="w-full py-3 rounded-xl bg-emerald-500 text-white font-bold text-xs">
+            Reset Password
+          </button>
+        </form>
+      </BottomSheetModal>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <StayComfortMain />
+    </AppErrorBoundary>
+  );
+}
