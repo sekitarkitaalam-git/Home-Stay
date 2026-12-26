@@ -33,7 +33,7 @@
   <div id="root"></div>
 
   <script type="text/babel">
-    const { useState, useEffect, useMemo } = React;
+    const { useState, useEffect, useMemo, useRef } = React;
 
     // =========================================================================
     // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN admin.html)
@@ -116,7 +116,69 @@
     };
 
     // =========================================================================
-    // IKON SVG INLINE RINGAN (NOL KETERGANTUNGAN CDN EKSTERNAL)
+    // DATA AWAL BERSIH (MODE PRODUKSI - TANPA DATA DUMMY)
+    // =========================================================================
+    const INITIAL_DATA = {
+      users: [
+        {
+          id: 'admin-1',
+          name: 'Admin Utama',
+          username: 'superadmin',
+          password: 'admin123',
+          phone: '',
+          role: 'super_admin',
+          status: 'active',
+          joinedAt: new Date().toISOString().split('T')[0]
+        }
+      ],
+      properties: [],
+      rooms: [],
+      payments: [],
+      complaints: [],
+      subscriptionSettings: {
+        qrisImage: '',
+        bankName: '',
+        accountNumber: '',
+        accountHolder: '',
+        adminWa: '',
+        annualPrice: 150000,
+        instructions: 'Lakukan transfer sesuai nominal paket langganan tahunan melalui QRIS atau Rekening Bank di atas, lalu klik tombol Konfirmasi Pembayaran.'
+      },
+      subscriptionPayments: [],
+      announcement: { enabled: false, title: '', message: '' },
+      supabaseConfig: { url: '', anonKey: '', connected: false }
+    };
+
+    const normalizeData = (parsed) => {
+      if (!parsed || typeof parsed !== 'object') return INITIAL_DATA;
+      const parsedUsers = Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : INITIAL_DATA.users;
+      const hasAdmin = parsedUsers.some((u) => u && u.role === 'super_admin');
+      return {
+        ...INITIAL_DATA,
+        ...parsed,
+        users: hasAdmin ? parsedUsers : [...INITIAL_DATA.users, ...parsedUsers],
+        properties: Array.isArray(parsed.properties) ? parsed.properties : [],
+        rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+        payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+        complaints: Array.isArray(parsed.complaints) ? parsed.complaints : [],
+        subscriptionSettings: { ...INITIAL_DATA.subscriptionSettings, ...(parsed.subscriptionSettings || {}) },
+        subscriptionPayments: Array.isArray(parsed.subscriptionPayments) ? parsed.subscriptionPayments : [],
+        announcement: { ...INITIAL_DATA.announcement, ...(parsed.announcement || {}) },
+        supabaseConfig: { ...INITIAL_DATA.supabaseConfig, ...(parsed.supabaseConfig || {}) }
+      };
+    };
+
+    const loadSafeData = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? normalizeData(JSON.parse(raw)) : INITIAL_DATA;
+      } catch (e) {
+        return INITIAL_DATA;
+      }
+    };
+
+    // =========================================================================
+    // IKON SVG INLINE RINGAN
     // =========================================================================
     const SvgIcon = ({ className = 'w-4 h-4', strokeWidth = 2, children }) => (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -165,7 +227,8 @@
       Banknote: (p) => <SvgIcon {...p}><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></SvgIcon>,
       Grid: (p) => <SvgIcon {...p}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></SvgIcon>,
       Heart: (p) => <SvgIcon {...p}><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></SvgIcon>,
-      MapPin: (p) => <SvgIcon {...p}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></SvgIcon>
+      MapPin: (p) => <SvgIcon {...p}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></SvgIcon>,
+      Camera: (p) => <SvgIcon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></SvgIcon>
     };
 
     // =========================================================================
@@ -211,67 +274,34 @@
       }
     };
 
-    // =========================================================================
-    // STATE AWAL BERSIH (MODE PRODUKSI - TANPA DATA DUMMY)
-    // =========================================================================
-    const INITIAL_DATA = {
-      users: [
-        {
-          id: 'admin-1',
-          name: 'Admin Utama',
-          username: 'superadmin',
-          password: 'admin123',
-          phone: '',
-          role: 'super_admin',
-          status: 'active',
-          joinedAt: new Date().toISOString().split('T')[0]
-        }
-      ],
-      properties: [],
-      rooms: [],
-      payments: [],
-      complaints: [],
-      subscriptionSettings: {
-        qrisImage: '',
-        bankName: '',
-        accountNumber: '',
-        accountHolder: '',
-        adminWa: '',
-        annualPrice: 150000,
-        instructions: 'Lakukan transfer sesuai nominal paket langganan tahunan melalui QRIS atau Rekening Bank di atas, lalu klik tombol Konfirmasi Pembayaran.'
-      },
-      subscriptionPayments: [],
-      announcement: { enabled: false, title: '', message: '' },
-      supabaseConfig: { url: '', anonKey: '', connected: false }
-    };
-
-    const normalizeData = (parsed) => {
-      if (!parsed || typeof parsed !== 'object') return INITIAL_DATA;
-      return {
-        ...INITIAL_DATA,
-        ...parsed,
-        users: Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : INITIAL_DATA.users,
-        properties: Array.isArray(parsed.properties) ? parsed.properties : [],
-        rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
-        payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-        complaints: Array.isArray(parsed.complaints) ? parsed.complaints : [],
-        subscriptionSettings: { ...INITIAL_DATA.subscriptionSettings, ...(parsed.subscriptionSettings || {}) },
-        subscriptionPayments: Array.isArray(parsed.subscriptionPayments) ? parsed.subscriptionPayments : [],
-        announcement: { ...INITIAL_DATA.announcement, ...(parsed.announcement || {}) }
-      };
-    };
-
-    const loadSafeData = () => {
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? normalizeData(JSON.parse(raw)) : INITIAL_DATA;
-      } catch (e) {
-        return INITIAL_DATA;
-      }
-    };
+    // Kompresi & crop persegi foto profil pemilik agar ringan
+    const compressAvatarFile = (file, size = 256, quality = 0.82) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const minSide = Math.min(img.width, img.height);
+            const sx = (img.width - minSide) / 2;
+            const sy = (img.height - minSide) / 2;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
 
     // =========================================================================
-    // DEKORASI KHAS STAYCOMFORT (LOGO, WAVE HEADER, PITA EMERALD)
+    // KOMPONEN DEKORASI KHAS STAYCOMFORT
     // =========================================================================
     function StayComfortLogo() {
       return (
@@ -310,14 +340,27 @@
       );
     }
 
+    // Modal aman: tidak tertutup sendiri saat drag/blok teks di dalam form
     function BottomSheetModal({ open, onClose, title, darkMode, children }) {
+      const mouseDownOnBackdrop = useRef(false);
       if (!open) return null;
       return (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
-          <div onClick={(e) => e.stopPropagation()} className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl border ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'}`}>
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onMouseDown={(e) => {
+            mouseDownOnBackdrop.current = e.target === e.currentTarget;
+          }}
+          onMouseUp={(e) => {
+            if (mouseDownOnBackdrop.current && e.target === e.currentTarget) {
+              onClose();
+            }
+            mouseDownOnBackdrop.current = false;
+          }}
+        >
+          <div onMouseDown={(e) => e.stopPropagation()} className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl border ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'}`}>
             <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-200/60">
               <h3 className="font-extrabold text-sm">{title}</h3>
-              <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-pink-50 text-slate-600 flex items-center justify-center">
+              <button type="button" onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-pink-50 text-slate-600 flex items-center justify-center">
                 <Icons.X className="w-4 h-4" />
               </button>
             </div>
@@ -328,7 +371,7 @@
     }
 
     // =========================================================================
-    // MODAL CHECKOUT LANGGANAN PRO (SINKRON DENGAN QRIS & BANK ADMIN UTAMA)
+    // MODAL CHECKOUT LANGGANAN PRO (SINKRON DENGAN QRIS & BANK ADMIN)
     // =========================================================================
     function SubscriptionCheckoutModal({ open, onClose, owner, subSettings, darkMode, onSubmitProof }) {
       const [method, setMethod] = useState('qris');
@@ -337,39 +380,26 @@
 
       const settings = subSettings || INITIAL_DATA.subscriptionSettings;
       const price = Number(settings.annualPrice || 150000);
-      const waClean = (settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62');
-      const waUrl = waClean
-        ? `https://wa.me/${waClean}?text=${encodeURIComponent(`Halo Admin StayComfort, saya ${owner?.name} ingin konfirmasi pembayaran langganan PRO Tahunan sebesar ${formatIDR(price)}.`)}`
-        : '';
 
-      const handleCopy = () => {
+      const handleCopyRek = () => {
         copyTextSafe(settings.accountNumber || '');
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
       };
 
-      const handleSubmit = (e) => {
-        e.preventDefault();
-        if (!proofNote.trim()) return;
-        onSubmitProof(method, proofNote.trim());
-        setProofNote('');
-      };
+      const waUrl = `https://wa.me/${(settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(
+        `Halo Admin StayComfort, saya ${owner?.name} ingin konfirmasi pembayaran langganan PRO Tahunan sebesar ${formatIDR(price)}.`
+      )}`;
 
       return (
         <BottomSheetModal open={open} onClose={onClose} title="Langganan PRO StayComfort (Tahunan)" darkMode={darkMode}>
           <div className="space-y-4">
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-semibold opacity-90 flex items-center gap-1">
-                  <Icons.Crown className="w-3.5 h-3.5" /> Paket Pemilik Kontrakan PRO
-                </p>
-                <p className="text-xl font-extrabold mt-0.5">
-                  {formatIDR(price)} <span className="text-xs font-medium">/ tahun</span>
-                </p>
+                <p className="text-[11px] font-semibold opacity-90 flex items-center gap-1"><Icons.Crown className="w-3.5 h-3.5" /> Paket Pemilik Kontrakan PRO</p>
+                <p className="text-xl font-extrabold mt-0.5">{formatIDR(price)} <span className="text-xs font-medium">/ tahun</span></p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-bold">
-                {owner?.subscriptionStatus === 'pro' ? 'PRO Aktif' : '12 Bulan'}
-              </span>
+              <span className="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-bold">{owner?.subscriptionStatus === 'pro' ? 'PRO Aktif' : '12 Bulan'}</span>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -384,42 +414,40 @@
             {method === 'qris' ? (
               <div className="p-4 rounded-2xl border-2 border-dashed border-pink-200 bg-pink-50/30 text-center">
                 {settings.qrisImage ? (
-                  <img src={settings.qrisImage} alt="QRIS Langganan" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 shadow-sm object-contain" />
+                  <img src={settings.qrisImage} alt="QRIS Langganan" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 object-contain shadow-sm" />
                 ) : (
-                  <div className="py-6 text-slate-400">
-                    <Icons.QrCode className="w-12 h-12 mx-auto mb-2 opacity-60" />
-                    <p className="text-xs font-bold text-slate-600">Barcode QRIS belum diunggah Admin Utama</p>
+                  <div className="py-6 text-slate-500">
+                    <Icons.QrCode className="w-16 h-16 mx-auto mb-2 text-slate-400" />
+                    <p className="text-xs font-bold">Barcode QRIS belum diunggah Admin Utama.</p>
                   </div>
                 )}
-                <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS di atas & bayar {formatIDR(price)}</p>
+                <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS & bayar {formatIDR(price)}</p>
               </div>
             ) : (
               <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'Bank Belum Diatur'}</span>
+                  <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'BANK BELUM DIATUR'}</span>
                   {settings.accountNumber && (
-                    <button type="button" onClick={handleCopy} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
+                    <button type="button" onClick={handleCopyRek} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
                       {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />}
                       {copied ? 'Disalin' : 'Salin No. Rek'}
                     </button>
                   )}
                 </div>
-                <p className="text-lg font-extrabold tracking-wide text-slate-900">{settings.accountNumber || 'Belum diatur Admin Utama'}</p>
+                <p className="text-lg font-extrabold tracking-wide text-slate-900">{settings.accountNumber || 'Belum diatur Admin'}</p>
                 <p className="text-xs text-slate-600">a.n. <b>{settings.accountHolder || '-'}</b></p>
               </div>
             )}
 
             <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">{settings.instructions}</p>
 
-            <form onSubmit={handleSubmit} className="space-y-3">
+            <form onSubmit={(e) => { e.preventDefault(); if (!proofNote.trim()) return; onSubmitProof(method, proofNote.trim()); setProofNote(''); }} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold mb-1">Catatan / Nomor Referensi Bukti Transfer *</label>
-                <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer via QRIS / BRI Ref #9921" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800" />
+                <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800" />
               </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
-                Konfirmasi Pembayaran ({formatIDR(price)})
-              </button>
-              {waUrl && (
+              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">Konfirmasi Pembayaran ({formatIDR(price)})</button>
+              {settings.adminWa && (
                 <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
                   <Icons.Chat className="w-4 h-4" /> Kirim Bukti via WhatsApp Admin
                 </a>
@@ -447,7 +475,6 @@
         () => payments.filter((p) => p.status === 'verified').reduce((s, p) => s + Number(p.amount || 0), 0),
         [payments]
       );
-
       const totalUnits = rooms.length;
       const availableCount = rooms.filter((r) => r.status === 'available').length;
       const occupiedCount = rooms.filter((r) => r.status === 'occupied').length;
@@ -528,11 +555,11 @@
                       <div className="flex items-start justify-between gap-1">
                         <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.featuredTitle || room.name}</h4>
                         <span className="flex items-center gap-0.5 text-[11px] font-bold text-amber-500 shrink-0">
-                          <Icons.Star className="w-3.5 h-3.5" /> {room.rating || 4.8}
+                          <Icons.Star className="w-3.5 h-3.5" /> {room.rating || 4.9}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 truncate mt-1">{room.specs}</p>
-                      <div className="flex items-center justify-between gap-2 mt-2">
+                      <p className="text-[10px] text-slate-500 truncate mt-1">{room.specs}</p>
+                      <div className="flex items-center justify-between gap-2 mt-2.5">
                         <p className="text-[13px] font-extrabold text-[#EC1C69]">
                           {formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span>
                         </p>
@@ -987,8 +1014,8 @@
             <form onSubmit={handleAddGuest} className="space-y-3">
               <div><label className="block text-xs font-bold mb-1">Nama Lengkap *</label><input required value={newGuestForm.name} onChange={(e) => setNewGuestForm({ ...newGuestForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
-                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               </div>
               <div>
                 <label className="block text-xs font-bold mb-1">Pilih Kamar</label>
@@ -1045,18 +1072,54 @@
     }
 
     // =========================================================================
-    // TAB 4: SETING & AKUN
+    // TAB 4: SETING & AKUN (TERMASUK UPLOAD/EDIT FOTO PROFIL PEMILIK)
     // =========================================================================
     function SetingTab({ owner, property, payments, rooms, guests, subSettings, setData, darkMode, setDarkMode, showToast, onOpenProModal, onLogout }) {
       const [modalKey, setModalKey] = useState(null);
+      const avatarInputRef = useRef(null);
       const [profileForm, setProfileForm] = useState({
         name: owner.name,
         phone: property?.contactWa || owner.phone || '',
+        avatar: owner.avatar || '',
         propName: property?.name || '',
         propAddress: property?.address || '',
         bankInfo: property?.bankInfo || '',
         rules: property?.rules || ''
       });
+
+      useEffect(() => {
+        setProfileForm({
+          name: owner.name,
+          phone: property?.contactWa || owner.phone || '',
+          avatar: owner.avatar || '',
+          propName: property?.name || '',
+          propAddress: property?.address || '',
+          bankInfo: property?.bankInfo || '',
+          rules: property?.rules || ''
+        });
+      }, [owner, property, modalKey]);
+
+      const handleUploadAvatar = async (e, saveImmediately = false) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const compressed = await compressAvatarFile(file);
+          setProfileForm((prev) => ({ ...prev, avatar: compressed }));
+          if (saveImmediately) {
+            setData((prev) => ({
+              ...prev,
+              users: prev.users.map((u) => u.id === owner.id ? { ...u, avatar: compressed } : u)
+            }));
+            showToast('Foto profil pemilik berhasil diperbarui!');
+          } else {
+            showToast('Foto dipilih! Klik Simpan Perubahan untuk menyimpan.');
+          }
+        } catch (err) {
+          showToast('Gagal memproses foto profil.', 'error');
+        } finally {
+          e.target.value = '';
+        }
+      };
 
       const SettingRow = ({ icon: Icon, label, onClick, rightEl }) => (
         <button type="button" onClick={onClick} className={`w-full flex items-center justify-between py-3 border-b text-left ${darkMode ? 'border-slate-800' : 'border-slate-200/70'}`}>
@@ -1072,11 +1135,11 @@
         e.preventDefault();
         setData((prev) => ({
           ...prev,
-          users: prev.users.map((u) => u.id === owner.id ? { ...u, name: profileForm.name, shortName: `Kak ${profileForm.name.split(' ')[0]}`, phone: profileForm.phone } : u),
+          users: prev.users.map((u) => u.id === owner.id ? { ...u, name: profileForm.name, shortName: `Kak ${profileForm.name.split(' ')[0]}`, phone: profileForm.phone, avatar: profileForm.avatar || IMAGES.makeAvatar(profileForm.name?.slice(0, 2).toUpperCase()) } : u),
           properties: prev.properties.map((p) => p.id === property?.id ? { ...p, name: profileForm.propName, address: profileForm.propAddress, contactWa: profileForm.phone, bankInfo: profileForm.bankInfo, rules: profileForm.rules } : p)
         }));
         setModalKey(null);
-        showToast('Profil kontrakan & nomor WA pemilik berhasil disimpan!');
+        showToast('Foto profil, nama kontrakan & nomor WA berhasil disimpan!');
       };
 
       const handleExportBackup = () => {
@@ -1095,7 +1158,18 @@
           <div className={`relative rounded-2xl p-4 border shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
             <EmeraldRibbonOverlay />
             <div className="relative z-10 flex items-center gap-3.5">
-              <img src={owner.avatar || IMAGES.makeAvatar(owner.name?.slice(0, 2))} alt={owner.name} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow-sm shrink-0" />
+              <div className="relative shrink-0">
+                <img src={owner.avatar || IMAGES.makeAvatar(owner.name?.slice(0, 2))} alt={owner.name} className="w-16 h-16 rounded-full object-cover border-2 border-white shadow-sm" />
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current && avatarInputRef.current.click()}
+                  title="Ganti Foto Profil"
+                  className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-[#EC1C69] hover:bg-pink-700 text-white border-2 border-white shadow-md flex items-center justify-center"
+                >
+                  <Icons.Camera className="w-3.5 h-3.5" />
+                </button>
+                <input ref={avatarInputRef} type="file" accept="image/*" onChange={(e) => handleUploadAvatar(e, !modalKey)} className="hidden" />
+              </div>
               <div className="min-w-0">
                 <h3 className={`text-[16px] font-extrabold leading-tight ${darkMode ? 'text-white' : 'text-slate-900'}`}>{owner.name}</h3>
                 <p className="text-[11px] text-slate-500 mt-0.5 truncate">{property?.name}</p>
@@ -1131,6 +1205,22 @@
             <form onSubmit={handleSaveProfile} className="space-y-3">
               {modalKey === 'profile' && (
                 <>
+                  <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-pink-50/50 border border-pink-100">
+                    <img src={profileForm.avatar || IMAGES.makeAvatar(profileForm.name?.slice(0, 2))} alt="Preview Foto" className="w-14 h-14 rounded-full object-cover border-2 border-white shadow-sm shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-extrabold text-slate-800">Foto Profil Pemilik</p>
+                      <div className="flex items-center gap-2 mt-1.5">
+                        <button type="button" onClick={() => avatarInputRef.current && avatarInputRef.current.click()} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold flex items-center gap-1">
+                          <Icons.Camera className="w-3.5 h-3.5" /> Upload Foto
+                        </button>
+                        {profileForm.avatar && (
+                          <button type="button" onClick={() => setProfileForm((prev) => ({ ...prev, avatar: '' }))} className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 text-[11px] font-bold">
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                   <div><label className="block text-xs font-bold mb-1">Nama Pemilik</label><input required value={profileForm.name} onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
                   <div><label className="block text-xs font-bold mb-1">Nomor WA Pemilik (Dihubungi Anak Kos)</label><input required value={profileForm.phone} onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
                   <div><label className="block text-xs font-bold mb-1">Nama Home Stay / Kontrakan (Judul Aplikasi)</label><input required value={profileForm.propName} onChange={(e) => setProfileForm({ ...profileForm, propName: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
@@ -1447,7 +1537,9 @@
     // =========================================================================
     function App() {
       const [data, setData] = useState(loadSafeData);
-      const [currentUserId, setCurrentUserId] = useState(null);
+      const [currentUserId, setCurrentUserId] = useState(() => {
+        try { return localStorage.getItem('huniasri_session_uid_v1') || null; } catch (e) { return null; }
+      });
       const [activeTab, setActiveTab] = useState('beranda');
       const [darkMode, setDarkMode] = useState(false);
       const [toast, setToast] = useState(null);
@@ -1458,6 +1550,13 @@
 
       const currentUser = data.users.find((u) => u.id === currentUserId) || null;
       const activeOwnerProperty = currentUser?.role === 'owner' ? data.properties.find((p) => p.ownerId === currentUser.id) : null;
+
+      useEffect(() => {
+        try {
+          if (currentUserId) localStorage.setItem('huniasri_session_uid_v1', currentUserId);
+          else localStorage.removeItem('huniasri_session_uid_v1');
+        } catch (e) { console.error(e); }
+      }, [currentUserId]);
 
       useEffect(() => {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
