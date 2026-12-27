@@ -36,9 +36,58 @@
     const { useState, useEffect, useRef } = React;
 
     // =========================================================================
-    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN index.html)
+    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN index.html & SUPABASE)
     // =========================================================================
     const STORAGE_KEY = 'huniasri_prod_state_v1';
+    const DEFAULT_SUPABASE_CONFIG = {
+      url: 'https://xvknhixavhshsdeautqe.supabase.co',
+      anonKey: 'sb_publishable_Jq3inIuPXVYNwkWZUjjhnw_EUOFqIiU',
+      connected: true
+    };
+
+    const getSupabaseHeaders = (anonKey, extra = {}) => {
+      const headers = { apikey: anonKey, 'Content-Type': 'application/json', ...extra };
+      if (anonKey && anonKey.startsWith('eyJ')) headers.Authorization = `Bearer ${anonKey}`;
+      return headers;
+    };
+
+    const mergeById = (remoteArr = [], localArr = [], preferLocal = true) => {
+      const map = new Map();
+      const first = preferLocal ? remoteArr : localArr;
+      const second = preferLocal ? localArr : remoteArr;
+      first.forEach((item) => { if (item && item.id) map.set(item.id, item); });
+      second.forEach((item) => { if (item && item.id) map.set(item.id, item); });
+      return Array.from(map.values());
+    };
+
+    const cloudFetchAll = async (cfg) => {
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false };
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
+        headers: getSupabaseHeaders(cfg.anonKey)
+      });
+      if (!res.ok) return { ok: false, status: res.status };
+      const rows = await res.json();
+      const result = { ok: true, admin_settings: null, app_data: null };
+      if (Array.isArray(rows)) {
+        rows.forEach((r) => {
+          if (r.id === 'admin_settings') result.admin_settings = r.payload;
+          if (r.id === 'app_data') result.app_data = r.payload;
+        });
+      }
+      return result;
+    };
+
+    const cloudUpsertRow = async (cfg, id, payload) => {
+      if (!cfg?.url || !cfg?.anonKey) return false;
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
+        method: 'POST',
+        headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify([{ id, payload, updated_at: new Date().toISOString() }])
+      });
+      return res.ok;
+    };
 
     const DEFAULT_SUBSCRIPTION_SETTINGS = {
       qrisImage: '',
@@ -70,7 +119,7 @@
       subscriptionSettings: DEFAULT_SUBSCRIPTION_SETTINGS,
       subscriptionPayments: [],
       announcement: { enabled: false, title: '', message: '' },
-      supabaseConfig: { url: '', anonKey: '', connected: false }
+      supabaseConfig: DEFAULT_SUPABASE_CONFIG
     };
 
     const normalizeAdminData = (parsed) => {
@@ -88,7 +137,12 @@
         subscriptionSettings: { ...DEFAULT_SUBSCRIPTION_SETTINGS, ...(parsed.subscriptionSettings || {}) },
         subscriptionPayments: Array.isArray(parsed.subscriptionPayments) ? parsed.subscriptionPayments : [],
         announcement: { enabled: false, title: '', message: '', ...(parsed.announcement || {}) },
-        supabaseConfig: { ...FALLBACK_DATA.supabaseConfig, ...(parsed.supabaseConfig || {}) }
+        supabaseConfig: {
+          ...DEFAULT_SUPABASE_CONFIG,
+          ...(parsed.supabaseConfig || {}),
+          url: parsed.supabaseConfig?.url || DEFAULT_SUPABASE_CONFIG.url,
+          anonKey: parsed.supabaseConfig?.anonKey || DEFAULT_SUPABASE_CONFIG.anonKey
+        }
       };
     };
 
@@ -228,22 +282,94 @@
       const [qrisForm, setQrisForm] = useState(() => ({ ...DEFAULT_SUBSCRIPTION_SETTINGS, ...(data.subscriptionSettings || {}) }));
       const [annForm, setAnnForm] = useState(() => ({ enabled: false, title: '', message: '', ...(data.announcement || {}) }));
       const [passForm, setPassForm] = useState({ newPass: '', confirmPass: '' });
-      const [sbForm, setSbForm] = useState({ url: data.supabaseConfig?.url || '', anonKey: data.supabaseConfig?.anonKey || '' });
+      const [sbForm, setSbForm] = useState({ url: data.supabaseConfig?.url || DEFAULT_SUPABASE_CONFIG.url, anonKey: data.supabaseConfig?.anonKey || DEFAULT_SUPABASE_CONFIG.anonKey });
       const [testingSb, setTestingSb] = useState(false);
+      const [cloudOnline, setCloudOnline] = useState(false);
       const fileInputRef = useRef(null);
+      const syncChannelRef = useRef(null);
+
+      const notifySameBrowser = () => {
+        try {
+          if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'SYNC', ts: Date.now() });
+        } catch (e) {}
+      };
+
+      const pullFromCloud = async (silent = true) => {
+        try {
+          const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+          const res = await cloudFetchAll(cfg);
+          if (!res.ok) {
+            setCloudOnline(false);
+            if (!silent) showToast('Tabel sinkronisasi Supabase belum dibuat. Jalankan SQL terbaru di Supabase SQL Editor.', 'error');
+            return false;
+          }
+          setCloudOnline(true);
+          setData((prev) => {
+            const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
+            if (res.admin_settings?.subscriptionSettings) {
+              next.subscriptionSettings = { ...DEFAULT_SUBSCRIPTION_SETTINGS, ...res.admin_settings.subscriptionSettings };
+              setQrisForm((qf) => (qf.accountNumber || qf.qrisImage ? qf : next.subscriptionSettings));
+            }
+            if (res.admin_settings?.announcement) {
+              next.announcement = { ...next.announcement, ...res.admin_settings.announcement };
+            }
+            if (res.app_data) {
+              next.users = mergeById(res.app_data.users || [], prev.users || [], false);
+              next.properties = mergeById(res.app_data.properties || [], prev.properties || [], false);
+              next.rooms = mergeById(res.app_data.rooms || [], prev.rooms || [], false);
+              next.payments = mergeById(res.app_data.payments || [], prev.payments || [], false);
+              next.complaints = mergeById(res.app_data.complaints || [], prev.complaints || [], false);
+              next.subscriptionPayments = mergeById(res.app_data.subscriptionPayments || [], prev.subscriptionPayments || [], false);
+            }
+            return next;
+          });
+          if (!silent) showToast('Berhasil sinkronisasi data terbaru dari Supabase Cloud!');
+          return true;
+        } catch (err) {
+          setCloudOnline(false);
+          return false;
+        }
+      };
+
+      const pushAppDataToCloud = async (nextData) => {
+        const cfg = nextData.supabaseConfig?.url ? nextData.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+        const ok = await cloudUpsertRow(cfg, 'app_data', {
+          users: nextData.users,
+          properties: nextData.properties,
+          rooms: nextData.rooms,
+          payments: nextData.payments,
+          complaints: nextData.complaints,
+          subscriptionPayments: nextData.subscriptionPayments
+        });
+        if (ok) setCloudOnline(true);
+        notifySameBrowser();
+        return ok;
+      };
 
       useEffect(() => {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
       }, [data]);
 
       useEffect(() => {
+        pullFromCloud(true);
+        const timer = setInterval(() => pullFromCloud(true), 6000);
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            syncChannelRef.current = new BroadcastChannel('homestay_cloud_sync');
+            syncChannelRef.current.onmessage = () => pullFromCloud(true);
+          }
+        } catch (e) {}
         const syncStorage = (e) => {
           if (e.key === STORAGE_KEY && e.newValue) {
             try { setData(normalizeAdminData(JSON.parse(e.newValue))); } catch (err) { console.error(err); }
           }
         };
         window.addEventListener('storage', syncStorage);
-        return () => window.removeEventListener('storage', syncStorage);
+        return () => {
+          clearInterval(timer);
+          window.removeEventListener('storage', syncStorage);
+          try { if (syncChannelRef.current) syncChannelRef.current.close(); } catch (e) {}
+        };
       }, []);
 
       const showToast = (message, type = 'success') => {
@@ -255,9 +381,9 @@
         e.preventDefault();
         const idKey = loginForm.username.trim().toLowerCase();
         const found = data.users.find((u) => u.role === 'super_admin' && ((u.username || '').toLowerCase() === idKey || (u.name || '').toLowerCase() === idKey) && (u.password || 'admin123') === loginForm.password);
-        if (!found) { showToast('Kredensial Admin Utama tidak valid.', 'error'); return; }
+        if (!found) { showToast('Username atau Password Admin Utama salah.', 'error'); return; }
         setAdminUser(found);
-        showToast(`Selamat datang di Admin Panel HomeStay, ${found.name}.`);
+        showToast(`Selamat datang di Admin Panel, ${found.name}.`);
       };
 
       const handleUploadQris = async (e) => {
@@ -274,33 +400,49 @@
         }
       };
 
-      const handleSaveQrisSettings = (e) => {
+      const handleSaveQrisSettings = async (e) => {
         e.preventDefault();
-        setData((prev) => ({ ...prev, subscriptionSettings: { ...qrisForm, annualPrice: Number(qrisForm.annualPrice) || 150000 } }));
-        showToast('Pengaturan QRIS & Rekening berhasil disimpan dan langsung tampil di dashboard Pemilik!');
+        const cleanSettings = { ...qrisForm, annualPrice: Number(qrisForm.annualPrice) || 150000 };
+        const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+        setData((prev) => ({ ...prev, subscriptionSettings: cleanSettings }));
+        notifySameBrowser();
+        const ok = await cloudUpsertRow(cfg, 'admin_settings', {
+          subscriptionSettings: cleanSettings,
+          announcement: data.announcement
+        });
+        if (ok) {
+          setCloudOnline(true);
+          showToast('QRIS & Rekening berhasil disimpan ke Supabase Cloud & langsung tampil di Dashboard Owner!');
+        } else {
+          showToast('Tersimpan lokal. Jalankan SQL tabel homestay_cloud_state di Supabase agar sinkron ke semua HP!', 'error');
+        }
       };
 
-      const handleVerifySubscription = (subPay, approve) => {
+      const handleVerifySubscription = async (subPay, approve) => {
         const nextYear = new Date();
         nextYear.setFullYear(nextYear.getFullYear() + 1);
         const expiresStr = nextYear.toISOString().split('T')[0];
-        setData((prev) => ({
-          ...prev,
-          subscriptionPayments: prev.subscriptionPayments.map((p) => p.id === subPay.id ? { ...p, status: approve ? 'verified' : 'rejected' } : p),
-          users: prev.users.map((u) => u.id === subPay.ownerId ? { ...u, subscriptionStatus: approve ? 'pro' : 'expired', subscriptionExpiresAt: approve ? expiresStr : u.subscriptionExpiresAt } : u)
-        }));
-        showToast(approve ? `Langganan PRO (1 Tahun) untuk ${subPay.ownerName} aktif!` : `Transfer ${subPay.ownerName} ditolak.`, approve ? 'success' : 'error');
+        const nextData = {
+          ...data,
+          subscriptionPayments: data.subscriptionPayments.map((p) => p.id === subPay.id ? { ...p, status: approve ? 'verified' : 'rejected' } : p),
+          users: data.users.map((u) => u.id === subPay.ownerId ? { ...u, subscriptionStatus: approve ? 'pro' : 'expired', subscriptionExpiresAt: approve ? expiresStr : u.subscriptionExpiresAt } : u)
+        };
+        setData(nextData);
+        await pushAppDataToCloud(nextData);
+        showToast(approve ? `Langganan PRO (1 Tahun) untuk ${subPay.ownerName} aktif & tersinkron ke Cloud!` : `Transfer ${subPay.ownerName} ditolak.`, approve ? 'success' : 'error');
       };
 
-      const toggleOwnerPro = (owner) => {
+      const toggleOwnerPro = async (owner) => {
         const isPro = owner.subscriptionStatus === 'pro';
         const nextYear = new Date();
         nextYear.setFullYear(nextYear.getFullYear() + 1);
-        setData((prev) => ({
-          ...prev,
-          users: prev.users.map((u) => u.id === owner.id ? { ...u, subscriptionStatus: isPro ? 'expired' : 'pro', subscriptionExpiresAt: isPro ? null : nextYear.toISOString().split('T')[0] } : u)
-        }));
-        showToast(isPro ? `Status PRO ${owner.name} dicabut.` : `Status PRO 1 Tahun untuk ${owner.name} diaktifkan!`);
+        const nextData = {
+          ...data,
+          users: data.users.map((u) => u.id === owner.id ? { ...u, subscriptionStatus: isPro ? 'expired' : 'pro', subscriptionExpiresAt: isPro ? null : nextYear.toISOString().split('T')[0] } : u)
+        };
+        setData(nextData);
+        await pushAppDataToCloud(nextData);
+        showToast(isPro ? `Status PRO ${owner.name} dicabut.` : `Status PRO 1 Tahun untuk ${owner.name} diaktifkan & tersinkron!`);
       };
 
       const handleTestSupabase = async (e) => {
@@ -309,12 +451,15 @@
         setTestingSb(true);
         try {
           const cleanUrl = sbForm.url.replace(/\/$/, '');
-          const res = await fetch(`${cleanUrl}/rest/v1/`, { headers: { apikey: sbForm.anonKey } });
+          const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id&limit=1`, { headers: getSupabaseHeaders(sbForm.anonKey) });
           if (res.ok) {
-            setData((prev) => ({ ...prev, supabaseConfig: { url: cleanUrl, anonKey: sbForm.anonKey, connected: true } }));
-            showToast('Berhasil terhubung ke Supabase Cloud!');
+            const newCfg = { url: cleanUrl, anonKey: sbForm.anonKey, connected: true };
+            setData((prev) => ({ ...prev, supabaseConfig: newCfg }));
+            setCloudOnline(true);
+            await cloudUpsertRow(newCfg, 'admin_settings', { subscriptionSettings: qrisForm, announcement: annForm });
+            showToast('Berhasil terhubung & sinkron ke Supabase Cloud!');
           } else {
-            showToast(`Gagal terhubung (HTTP ${res.status}).`, 'error');
+            showToast(`Gagal (HTTP ${res.status}). Pastikan SQL tabel homestay_cloud_state sudah dijalankan di Supabase.`, 'error');
           }
         } catch (err) {
           showToast('Tidak dapat menjangkau server Supabase.', 'error');
@@ -402,13 +547,13 @@
                   <div>
                     <h1 className="text-[16px] sm:text-[17px] font-extrabold text-slate-900 leading-tight">Admin Panel • HomeStay</h1>
                     <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5 mt-0.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
-                      {data.supabaseConfig?.connected ? 'Terhubung ke Supabase Cloud (Realtime)' : 'Terhubung ke Penyimpanan Realtime'}
+                      <span className={`w-2 h-2 rounded-full inline-block ${cloudOnline ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                      {cloudOnline ? 'Terhubung ke Supabase Cloud (Realtime)' : 'Mode Lokal (Jalankan SQL Sync di Supabase)'}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button onClick={() => { try { const s = localStorage.getItem(STORAGE_KEY); if (s) setData(normalizeAdminData(JSON.parse(s))); showToast('Data berhasil disinkronkan.'); } catch (e) {} }} className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold">
+                  <button onClick={() => pullFromCloud(false)} className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold">
                     <Icons.Refresh className="w-3.5 h-3.5" /> Sinkronkan
                   </button>
                   <button onClick={() => setAdminUser(null)} className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold">Keluar Admin</button>
@@ -631,7 +776,7 @@
             {activeTab === 'announcement' && (
               <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm max-w-2xl">
                 <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2 mb-4"><Icons.Megaphone className="w-5 h-5 text-[#EC1C69]" /> Popup & Pengumuman</h2>
-                <form onSubmit={(e) => { e.preventDefault(); setData((prev) => ({ ...prev, announcement: annForm })); showToast('Pengumuman berhasil disimpan!'); }} className="space-y-4">
+                <form onSubmit={async (e) => { e.preventDefault(); const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG; setData((prev) => ({ ...prev, announcement: annForm })); await cloudUpsertRow(cfg, 'admin_settings', { subscriptionSettings: data.subscriptionSettings, announcement: annForm }); notifySameBrowser(); showToast('Pengumuman berhasil disimpan & disinkronkan!'); }} className="space-y-4">
                   <label className="flex items-center gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                     <input type="checkbox" checked={annForm.enabled} onChange={(e) => setAnnForm({ ...annForm, enabled: e.target.checked })} className="w-4 h-4 accent-[#EC1C69]" />
                     <span className="text-xs font-bold text-slate-700">Tampilkan Pengumuman di Dashboard Pemilik</span>
