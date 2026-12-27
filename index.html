@@ -61,12 +61,17 @@
     };
 
     const cloudFetchAll = async (cfg) => {
-      if (!cfg?.url || !cfg?.anonKey) return { ok: false };
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
       const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
-        headers: getSupabaseHeaders(cfg.anonKey)
+        headers: getSupabaseHeaders(cfg.anonKey),
+        cache: 'no-store'
       });
-      if (!res.ok) return { ok: false, status: res.status };
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
+      }
       const rows = await res.json();
       const result = { ok: true, admin_settings: null, app_data: null };
       if (Array.isArray(rows)) {
@@ -515,12 +520,12 @@
     // =========================================================================
     // GERBANG AKTIVASI AKUN BERBAYAR (WAJIB TRANSFER & KONFIRMASI ADMIN)
     // =========================================================================
-    function ActivationGateScreen({ owner, property, subSettings, isExpired, toast, onSubmitProof, onCheckStatus, onLogout }) {
+    function ActivationGateScreen({ owner, property, subSettings, isExpired, cloudStatus, toast, onSubmitProof, onCheckStatus, onRefreshPaymentInfo, onLogout }) {
       const [method, setMethod] = useState('qris');
       const [proofNote, setProofNote] = useState('');
       const [copied, setCopied] = useState(false);
       const [resubmitMode, setResubmitMode] = useState(false);
-
+      const [refreshing, setRefreshing] = useState(false);
       const settings = subSettings || INITIAL_DATA.subscriptionSettings;
       const price = Number(settings.annualPrice || 150000);
       const isPending = owner?.subscriptionStatus === 'pending' && !resubmitMode;
@@ -629,6 +634,26 @@
                     Pilih metode pembayaran <b>QRIS</b> atau <b>Bank Transfer</b> di bawah ini, lalu tekan <b>Konfirmasi Pembayaran</b> agar Admin Utama segera mengaktifkan akun Anda.
                   </p>
 
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-[10px]">
+                    <span className="flex items-center gap-1.5 font-semibold text-slate-600 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${cloudStatus?.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                      {cloudStatus?.online ? 'Tersinkron dengan Admin Utama' : (cloudStatus?.error ? `Sinkronisasi: ${cloudStatus.error}` : 'Menyinkronkan data Admin...')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={refreshing}
+                      onClick={async () => {
+                        setRefreshing(true);
+                        if (onRefreshPaymentInfo) await onRefreshPaymentInfo();
+                        setRefreshing(false);
+                      }}
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-pink-200 text-[#EC1C69] font-bold hover:bg-pink-50 disabled:opacity-50"
+                    >
+                      {refreshing ? 'Memuat...' : 'Muat Ulang'}
+                    </button>
+                  </div>
+
+                  {/* PILIHAN METODE: QRIS / BANK TRANSFER */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -652,7 +677,7 @@
                         <img src={settings.qrisImage} alt="QRIS HomeStay" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 object-contain shadow-sm" />
                       ) : (
                         <div className="py-5 text-slate-500">
-                          <Icons.QrCode className="w-16 h-16 mx-auto mb-2 text-slate-400" />
+                          <Icons.QrCode className="w-14 h-14 mx-auto mb-2 text-slate-400" />
                           <p className="text-xs font-bold">Barcode QRIS belum diunggah Admin Utama.</p>
                         </div>
                       )}
@@ -678,7 +703,7 @@
 
                   <form onSubmit={handleSubmit} className="space-y-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
+                      <label className="block text-xs font-bold mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
                       <input
                         required
                         value={proofNote}
@@ -687,7 +712,7 @@
                         className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400"
                       />
                     </div>
-                    <button type="submit" className="w-full py-3 rounded-xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 hover:opacity-95 text-white font-bold text-xs shadow-md">
+                    <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
                       Konfirmasi Pembayaran ({formatIDR(price)})
                     </button>
                     {settings.adminWa && (
@@ -729,7 +754,8 @@
       const filteredRooms = rooms.filter((r) => {
         const matchCat = selectedCat === 'Semua Homestay' || r.category === selectedCat;
         const q = (searchQuery || '').toLowerCase();
-        return matchCat && (!q || r.name.toLowerCase().includes(q) || (r.featuredTitle || '').toLowerCase().includes(q));
+        const matchQ = !q || r.name.toLowerCase().includes(q) || (r.featuredTitle || '').toLowerCase().includes(q);
+        return matchCat && matchQ;
       });
 
       return (
@@ -739,23 +765,27 @@
               <h2 className={`text-[20px] font-extrabold leading-snug ${darkMode ? 'text-white' : 'text-slate-900'}`}>
                 Selamat Pagi, {owner.shortName || owner.name}!
               </h2>
-              <p className={`text-xs mt-0.5 ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>Kelola Home Stay Anda Hari Ini</p>
+              <p className={`text-xs mt-0.5 ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                Kelola Home Stay Anda Hari Ini
+              </p>
             </div>
-            <button onClick={onOpenProModal} className={`shrink-0 px-2.5 py-1.5 rounded-full text-[10px] font-extrabold flex items-center gap-1 border ${owner.subscriptionStatus === 'pro' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : owner.subscriptionStatus === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-pink-50 text-[#EC1C69] border-pink-200'}`}>
+            <button
+              onClick={onOpenProModal}
+              className={`shrink-0 px-2.5 py-1.5 rounded-full text-[10px] font-extrabold flex items-center gap-1 border ${owner.subscriptionStatus === 'pro' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-pink-50 text-[#EC1C69] border-pink-200'}`}
+            >
               <Icons.Crown className="w-3 h-3" />
-              {owner.subscriptionStatus === 'pro' ? 'PRO Aktif' : owner.subscriptionStatus === 'pending' ? 'Menunggu Verif' : `Upgrade ${formatIDR(subSettings?.annualPrice || 150000)}/thn`}
+              {owner.subscriptionStatus === 'pro' ? 'PRO Aktif' : `PRO ${formatIDR(subSettings?.annualPrice || 150000)}/thn`}
             </button>
           </div>
 
           <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-3.5 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-white'}`}>
             <EmeraldRibbonOverlay />
             <div className="relative z-10 flex items-center gap-3.5">
-              <img src={IMAGES.villaHero} alt="Villa Hero" className="w-[126px] h-[112px] rounded-xl object-cover shrink-0 shadow-sm" />
+              <img src={IMAGES.villaHero} alt="Villa Hero" className="w-[120px] h-[108px] rounded-xl object-cover shrink-0 shadow-xs" />
               <div className="min-w-0">
                 <p className="text-[11px] font-medium text-slate-500">Pendapatan Terverifikasi:</p>
-                <p className={`text-[19px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
-                <p className="text-[11px] font-semibold mt-0.5 text-emerald-600">{payments.filter((p) => p.status === 'verified').length} transaksi lunas</p>
-                <p className="text-[11px] font-medium text-slate-500 mt-2">Okupansi:</p>
+                <p className={`text-[18px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
+                <p className="text-[11px] font-medium text-slate-500 mt-2">Okupansi Kamar:</p>
                 <p className={`text-[17px] font-extrabold leading-tight ${darkMode ? 'text-white' : 'text-slate-900'}`}>{occupancyPct}%</p>
               </div>
             </div>
@@ -766,7 +796,11 @@
               const Icon = cat.icon;
               const active = selectedCat === cat.id;
               return (
-                <button key={cat.id} onClick={() => setSelectedCat(cat.id)} className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${active ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-white text-slate-700 border-emerald-400/70'}`}>
+                <button
+                  key={cat.id}
+                  onClick={() => setSelectedCat(cat.id)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 border transition ${active ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-white text-slate-700 border-emerald-400/70'}`}
+                >
                   <Icon className={`w-3.5 h-3.5 ${active ? 'text-white' : 'text-emerald-600'}`} />
                   {cat.id}
                 </button>
@@ -776,36 +810,31 @@
 
           <div>
             <div className="flex items-center justify-between mb-2.5">
-              <h3 className={`text-[14px] font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Daftar Kamar & Unit Anda</h3>
+              <h3 className={`text-[14px] font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Daftar Unit Kamar Anda</h3>
               <button onClick={onGoToRooms} className="text-xs font-bold text-[#EC1C69] hover:underline">Lihat Semua</button>
             </div>
 
             {filteredRooms.length === 0 ? (
-              <div className={`rounded-2xl p-6 border text-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-dashed border-pink-200'}`}>
-                <Icons.Bed className="w-8 h-8 text-pink-300 mx-auto mb-2" />
-                <p className="text-xs font-bold text-slate-700">Belum ada kamar ditambahkan</p>
-                <p className="text-[11px] text-slate-400 mt-1 mb-3">Tambahkan kamar pertama Anda untuk mulai menerima tamu / anak kos.</p>
-                <button onClick={onGoToRooms} className="px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar</button>
+              <div className={`rounded-2xl p-6 border border-dashed text-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-pink-200'}`}>
+                <Icons.Bed className="w-8 h-8 text-[#EC1C69] mx-auto mb-2" />
+                <p className="text-xs font-extrabold">Belum ada kamar terdaftar</p>
+                <p className="text-[11px] text-slate-400 mt-1 mb-3">Tambahkan kamar pertama Anda untuk mulai mengelola penyewa.</p>
+                <button onClick={onGoToRooms} className="px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar Sekarang</button>
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredRooms.slice(0, 3).map((room) => (
-                  <div key={room.id} className={`rounded-2xl p-3 border shadow-sm flex gap-3 items-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                    <div className="relative w-[96px] h-[88px] rounded-xl overflow-hidden shrink-0">
+                  <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 items-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+                    <div className="relative w-[92px] h-[84px] rounded-xl overflow-hidden shrink-0">
                       <img src={room.image} alt={room.name} className="w-full h-full object-cover" />
                       <span className={`absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold ${room.status === 'available' ? 'bg-emerald-100 text-emerald-700' : 'bg-pink-100 text-[#EC1C69]'}`}>
                         {room.status === 'available' ? 'Tersedia' : 'Terisi'}
                       </span>
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-1">
-                        <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.featuredTitle || room.name}</h4>
-                        <span className="flex items-center gap-0.5 text-[11px] font-bold text-amber-500 shrink-0">
-                          <Icons.Star className="w-3.5 h-3.5" /> {room.rating || 4.9}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-500 truncate mt-1">{room.specs}</p>
-                      <div className="flex items-center justify-between gap-2 mt-2.5">
+                      <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
+                      <div className="flex items-center justify-between gap-2 mt-2">
                         <p className="text-[13px] font-extrabold text-[#EC1C69]">
                           {formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span>
                         </p>
@@ -818,7 +847,7 @@
             )}
           </div>
 
-          <div className={`rounded-2xl p-4 border shadow-sm ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+          <div className={`rounded-2xl p-4 border shadow-xs ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
             <h3 className={`text-[13px] font-extrabold mb-3 ${darkMode ? 'text-white' : 'text-slate-900'}`}>Status Kamar Saat Ini</h3>
             <div className="grid grid-cols-3 divide-x divide-slate-200/80">
               <div className="pr-2"><p className="text-[10px] text-slate-500 font-medium">Total Unit</p><p className={`text-lg font-extrabold mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{totalUnits}</p></div>
@@ -842,7 +871,7 @@
       const [detailRoom, setDetailRoom] = useState(null);
       const [checkInRoom, setCheckInRoom] = useState(null);
 
-      const [roomForm, setRoomForm] = useState({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 850000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Lemari' });
+      const [roomForm, setRoomForm] = useState({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam' });
       const [guestCheckInForm, setGuestCheckInForm] = useState({ name: '', phone: '', city: '', checkOutDate: '', username: '', password: '' });
 
       const counts = {
@@ -853,8 +882,10 @@
       };
 
       const filteredRooms = rooms.filter((r) => {
+        const matchStatus = statusFilter === 'all' || r.status === statusFilter;
+        const matchTier = tierFilter === 'all' || r.tier === tierFilter;
         const q = search.toLowerCase();
-        return (statusFilter === 'all' || r.status === statusFilter) && (tierFilter === 'all' || r.tier === tierFilter) && (!q || r.name.toLowerCase().includes(q) || (r.specs || '').toLowerCase().includes(q) || (r.guestName || '').toLowerCase().includes(q));
+        return matchStatus && matchTier && (!q || r.name.toLowerCase().includes(q) || (r.specs || '').toLowerCase().includes(q) || (r.guestName || '').toLowerCase().includes(q));
       });
 
       const handleAddRoom = (e) => {
@@ -881,14 +912,14 @@
         };
         setData((prev) => ({ ...prev, rooms: [newRoom, ...prev.rooms] }));
         setAddOpen(false);
-        setRoomForm({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 850000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Lemari' });
+        setRoomForm({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam' });
         showToast(`Kamar "${newRoom.name}" berhasil ditambahkan!`);
       };
 
       const handleCheckInSubmit = (e) => {
         e.preventDefault();
         if (!checkInRoom) return;
-        const cleanUsername = guestCheckInForm.username.trim().toLowerCase().replace(/\s+/g, '');
+        const cleanUsername = (guestCheckInForm.username.trim() || guestCheckInForm.name.toLowerCase().replace(/[^a-z0-9]/g, '') + Math.floor(10 + Math.random() * 89)).toLowerCase().replace(/\s+/g, '');
         if (guests.some((g) => g.username?.toLowerCase() === cleanUsername)) {
           showToast('Username anak kos sudah digunakan.', 'error');
           return;
@@ -897,7 +928,7 @@
           id: generateId('tenant'),
           name: guestCheckInForm.name.trim(),
           username: cleanUsername,
-          password: guestCheckInForm.password.trim(),
+          password: guestCheckInForm.password.trim() || '123456',
           phone: guestCheckInForm.phone.trim(),
           city: guestCheckInForm.city.trim() || 'Indonesia',
           role: 'tenant',
@@ -907,7 +938,7 @@
           roomLabel: checkInRoom.name,
           stayStatus: 'menginap',
           checkInDate: new Date().toISOString().split('T')[0],
-          contractEndDate: guestCheckInForm.checkOutDate || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+          contractEndDate: guestCheckInForm.checkOutDate || '',
           durationLabel: guestCheckInForm.checkOutDate ? `s.d ${formatDateID(guestCheckInForm.checkOutDate)}` : 'Bulanan Aktif',
           avatar: IMAGES.makeAvatar(guestCheckInForm.name.trim().slice(0, 2).toUpperCase(), '#EC1C69', '#10B981'),
           status: 'active'
@@ -915,11 +946,11 @@
         setData((prev) => ({
           ...prev,
           users: [newGuest, ...prev.users],
-          rooms: prev.rooms.map((r) => r.id === checkInRoom.id ? { ...r, status: 'occupied', guestName: newGuest.name, checkOutLabel: `s.d ${formatDateID(newGuest.contractEndDate)}` } : r)
+          rooms: prev.rooms.map((r) => r.id === checkInRoom.id ? { ...r, status: 'occupied', guestName: newGuest.name, checkOutLabel: guestCheckInForm.checkOutDate ? `s.d ${formatDateID(guestCheckInForm.checkOutDate)}` : '' } : r)
         }));
         setCheckInRoom(null);
         setGuestCheckInForm({ name: '', phone: '', city: '', checkOutDate: '', username: '', password: '' });
-        showToast(`${newGuest.name} Check-In! Akun login: @${newGuest.username}`);
+        showToast(`${newGuest.name} berhasil Check-In! Login: @${newGuest.username}`);
       };
 
       const handleCheckoutRoom = (room) => {
@@ -937,7 +968,7 @@
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Icons.Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari nomor, tipe, atau status kamar..." className={`w-full pl-10 pr-3.5 py-2.5 rounded-xl border text-xs focus:outline-none focus:ring-2 focus:ring-emerald-400 ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`} />
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari nomor, tipe, atau status kamar..." className={`w-full pl-10 pr-3.5 py-2.5 rounded-xl border text-xs ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`} />
             </div>
             <button onClick={() => setFilterOpen(!filterOpen)} className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${filterOpen ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-600'}`}>
               <Icons.Sliders className="w-4 h-4" />
@@ -949,7 +980,7 @@
               <span className="text-[10px] font-bold text-slate-500 mr-1">Kelas:</span>
               {['all', 'Menengah', 'VIP', 'Mewah'].map((t) => (
                 <button key={t} onClick={() => setTierFilter(t)} className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${tierFilter === t ? 'bg-emerald-500 text-white' : 'bg-slate-100 text-slate-600'}`}>
-                  {t === 'all' ? 'Semua Kelas' : t}
+                  {t === 'all' ? 'Semua' : t}
                 </button>
               ))}
             </div>
@@ -957,12 +988,12 @@
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
             {[
-              { id: 'all', label: `Semua Kamar (${counts.all})`, style: 'border-[#EC1C69]' },
-              { id: 'available', label: `Tersedia (${counts.available})`, style: 'border-emerald-300 text-emerald-700' },
-              { id: 'occupied', label: `Terisi (${counts.occupied})`, style: 'border-pink-300 text-[#EC1C69]' },
-              { id: 'maintenance', label: `Perawatan / Servis (${counts.maintenance})`, style: 'border-slate-300 text-slate-600' }
+              { id: 'all', label: `Semua (${counts.all})` },
+              { id: 'available', label: `Tersedia (${counts.available})` },
+              { id: 'occupied', label: `Terisi (${counts.occupied})` },
+              { id: 'maintenance', label: `Servis (${counts.maintenance})` }
             ].map((f) => (
-              <button key={f.id} onClick={() => setStatusFilter(f.id)} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border ${statusFilter === f.id ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : `bg-white ${f.style}`}`}>
+              <button key={f.id} onClick={() => setStatusFilter(f.id)} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border ${statusFilter === f.id ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-white text-slate-600 border-slate-200'}`}>
                 {f.label}
               </button>
             ))}
@@ -970,87 +1001,77 @@
 
           <div className="space-y-3 pb-14">
             {filteredRooms.length === 0 ? (
-              <div className="rounded-2xl p-8 bg-white border border-dashed border-slate-200 text-center">
-                <p className="text-xs font-bold text-slate-600">Belum ada data kamar.</p>
-                <p className="text-[11px] text-slate-400 mt-1">Tekan tombol + Tambah Kamar di kanan bawah.</p>
+              <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-slate-200">
+                <p className="text-xs font-bold text-slate-500">Belum ada kamar ditemukan.</p>
+                <button onClick={() => setAddOpen(true)} className="mt-2.5 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar</button>
               </div>
-            ) : (
-              filteredRooms.map((room) => {
-                const isAvailable = room.status === 'available';
-                const isMaint = room.status === 'maintenance';
-                return (
-                  <div key={room.id} className={`rounded-2xl p-3 border shadow-sm flex gap-3 ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                    <img src={room.image} alt={room.name} className="w-[88px] h-[106px] rounded-xl object-cover shrink-0" />
-                    <div className="flex-1 min-w-0 flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-start justify-between gap-1.5">
-                          <h4 className={`text-[13px] font-extrabold leading-tight truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
-                          <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 ${isAvailable ? 'bg-emerald-50 text-emerald-700' : isMaint ? 'bg-amber-50 text-amber-700' : 'bg-pink-50 text-[#EC1C69]'}`}>
-                            <Icons.CheckCircle className="w-3 h-3" />
-                            {isAvailable ? 'Tersedia' : isMaint ? 'Servis' : 'Terisi'}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
-                        <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">
-                          {formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span>
-                        </p>
-                        <p className="text-[11px] text-slate-600 flex items-center gap-1 mt-0.5 truncate">
-                          <Icons.User className="w-3 h-3 text-slate-400 shrink-0" />
-                          {isAvailable ? 'Kosong (Siap Check-In)' : `Tamu: ${room.guestName || 'Terisi'} ${room.checkOutLabel ? `(${room.checkOutLabel})` : ''}`}
-                        </p>
+            ) : filteredRooms.map((room) => {
+              const isAvailable = room.status === 'available';
+              const isMaint = room.status === 'maintenance';
+              return (
+                <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+                  <img src={room.image} alt={room.name} className="w-[84px] h-[100px] rounded-xl object-cover shrink-0" />
+                  <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-start justify-between gap-1.5">
+                        <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
+                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isAvailable ? 'bg-emerald-50 text-emerald-700' : isMaint ? 'bg-amber-50 text-amber-700' : 'bg-pink-50 text-[#EC1C69]'}`}>
+                          {isAvailable ? 'Tersedia' : isMaint ? 'Servis' : 'Terisi'}
+                        </span>
                       </div>
-                      <div className="flex items-center justify-end gap-2 mt-2">
-                        <button onClick={() => setDetailRoom(room)} className={`px-3 py-1.5 rounded-lg border text-[11px] font-bold ${darkMode ? 'border-slate-600 text-slate-200' : 'border-slate-200 text-slate-700'}`}>Detail Kamar</button>
-                        <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">
-                          {isAvailable ? 'Check-In Tamu' : 'Kelola Tamu'}
-                        </button>
-                      </div>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
+                      <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">{formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span></p>
+                      <p className="text-[11px] text-slate-600 truncate mt-0.5">{isAvailable ? 'Kosong (Siap Check-In)' : `Penghuni: ${room.guestName || 'Terisi'}`}</p>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 mt-2">
+                      <button onClick={() => setDetailRoom(room)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold">Detail</button>
+                      <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">{isAvailable ? 'Check-In' : 'Kelola'}</button>
                     </div>
                   </div>
-                );
-              })
-            )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="fixed bottom-24 right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
             <span className="px-3 py-1.5 rounded-full bg-white text-slate-800 text-[11px] font-bold shadow-md border border-slate-100">Tambah Kamar</span>
-            <button onClick={() => setAddOpen(true)} className="w-12 h-12 rounded-full bg-[#EC1C69] hover:bg-pink-700 text-white shadow-lg flex items-center justify-center ring-[3px] ring-emerald-400/80">
+            <button onClick={() => setAddOpen(true)} className="w-12 h-12 rounded-full bg-[#EC1C69] text-white shadow-lg flex items-center justify-center ring-[3px] ring-emerald-400/80">
               <Icons.Plus className="w-6 h-6" />
             </button>
           </div>
 
           <BottomSheetModal open={addOpen} onClose={() => setAddOpen(false)} title="Tambah Kamar Baru" darkMode={darkMode}>
             <form onSubmit={handleAddRoom} className="space-y-3">
-              <div><label className="block text-xs font-bold mb-1">Nama / Nomor Kamar *</label><input required value={roomForm.name} onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })} placeholder="cth: Kamar 101 - VIP" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+              <div><label className="block text-xs font-bold mb-1">Nama / Nomor Kamar *</label><input required value={roomForm.name} onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })} placeholder="cth: Kamar 101 - Deluxe" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
-                <div><label className="block text-xs font-bold mb-1">Kelas / Tingkat</label><select value={roomForm.tier} onChange={(e) => setRoomForm({ ...roomForm, tier: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="Menengah">Menengah</option><option value="VIP">VIP</option><option value="Mewah">Mewah</option></select></div>
+                <div><label className="block text-xs font-bold mb-1">Kelas</label><select value={roomForm.tier} onChange={(e) => setRoomForm({ ...roomForm, tier: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="Menengah">Menengah</option><option value="VIP">VIP</option><option value="Mewah">Mewah</option></select></div>
                 <div><label className="block text-xs font-bold mb-1">Lantai</label><input value={roomForm.floor} onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div><label className="block text-xs font-bold mb-1">Harga (Rp) *</label><input type="number" required value={roomForm.price} onChange={(e) => setRoomForm({ ...roomForm, price: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-                <div><label className="block text-xs font-bold mb-1">Satuan Sewa</label><select value={roomForm.unit} onChange={(e) => setRoomForm({ ...roomForm, unit: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="bulan">/ bulan</option><option value="malam">/ malam</option></select></div>
+                <div><label className="block text-xs font-bold mb-1">Satuan</label><select value={roomForm.unit} onChange={(e) => setRoomForm({ ...roomForm, unit: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="bulan">/ bulan</option><option value="malam">/ malam</option></select></div>
               </div>
-              <div><label className="block text-xs font-bold mb-1">Fasilitas Tambahan (pisahkan koma)</label><input value={roomForm.facilitiesText} onChange={(e) => setRoomForm({ ...roomForm, facilitiesText: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs shadow-md">Simpan Kamar</button>
+              <div><label className="block text-xs font-bold mb-1">Fasilitas (pisahkan koma)</label><input value={roomForm.facilitiesText} onChange={(e) => setRoomForm({ ...roomForm, facilitiesText: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Simpan Kamar</button>
             </form>
           </BottomSheetModal>
 
           <BottomSheetModal open={!!checkInRoom} onClose={() => setCheckInRoom(null)} title={`Check-In: ${checkInRoom?.name || ''}`} darkMode={darkMode}>
             <form onSubmit={handleCheckInSubmit} className="space-y-3">
               <div><label className="block text-xs font-bold mb-1">Nama Lengkap Tamu / Anak Kos *</label><input required value={guestCheckInForm.name} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-              <div><label className="block text-xs font-bold mb-1">Nomor WhatsApp *</label><input required value={guestCheckInForm.phone} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, phone: e.target.value })} placeholder="0812xxxxxxxx" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+              <div><label className="block text-xs font-bold mb-1">Nomor WhatsApp *</label><input required value={guestCheckInForm.phone} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, phone: e.target.value })} placeholder="08xxxxxxxxxx" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={guestCheckInForm.city} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, city: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
                 <div><label className="block text-xs font-bold mb-1">Akhir Kontrak / Check-Out</label><input type="date" value={guestCheckInForm.checkOutDate} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, checkOutDate: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               </div>
-              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
-                <p className="text-[11px] font-extrabold text-emerald-800 flex items-center gap-1.5"><Icons.Lock className="w-3.5 h-3.5" /> Buat Akun Login Dashboard Anak Kos</p>
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                <p className="text-[11px] font-extrabold text-emerald-800 flex items-center gap-1"><Icons.Lock className="w-3.5 h-3.5" /> Buat Akun Login Anak Kos</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <div><label className="block text-[11px] font-bold text-slate-600 mb-1">Username *</label><input required value={guestCheckInForm.username} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, username: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" /></div>
-                  <div><label className="block text-[11px] font-bold text-slate-600 mb-1">Password *</label><input required value={guestCheckInForm.password} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, password: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" /></div>
+                  <input required value={guestCheckInForm.username} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, username: e.target.value })} placeholder="Username" className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" />
+                  <input required value={guestCheckInForm.password} onChange={(e) => setGuestCheckInForm({ ...guestCheckInForm, password: e.target.value })} placeholder="Password" className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" />
                 </div>
               </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-emerald-500 text-white font-bold text-xs shadow-md">Konfirmasi Check-In & Buat Akun</button>
+              <button type="submit" className="w-full py-3 rounded-xl bg-emerald-500 text-white font-bold text-xs">Konfirmasi Check-In & Buat Akun</button>
             </form>
           </BottomSheetModal>
 
@@ -1090,7 +1111,7 @@
       const [selectedGuest, setSelectedGuest] = useState(null);
       const [cashAmount, setCashAmount] = useState('');
       const [credForm, setCredForm] = useState({ username: '', password: '' });
-      const [newGuestForm, setNewGuestForm] = useState({ name: '', phone: '', city: '', roomId: rooms[0]?.id || '', stayStatus: 'menginap', durationLabel: 'Bulanan Aktif', username: '', password: '' });
+      const [newGuestForm, setNewGuestForm] = useState({ name: '', phone: '', city: '', roomId: rooms[0]?.id || '', stayStatus: 'menginap', username: '', password: '' });
 
       useEffect(() => {
         if (selectedGuest) setCredForm({ username: selectedGuest.username || '', password: selectedGuest.password || '' });
@@ -1101,23 +1122,24 @@
       const selesaiCount = guests.filter((g) => g.stayStatus === 'selesai').length;
 
       const filteredGuests = guests.filter((g) => {
+        const matchTab = tabFilter === 'all' || g.stayStatus === tabFilter;
         const q = search.toLowerCase();
-        return (tabFilter === 'all' || g.stayStatus === tabFilter) && (!q || g.name.toLowerCase().includes(q) || (g.phone || '').includes(q) || (g.roomLabel || '').toLowerCase().includes(q));
+        return matchTab && (!q || g.name.toLowerCase().includes(q) || (g.phone || '').toLowerCase().includes(q) || (g.roomLabel || '').toLowerCase().includes(q));
       });
 
       const handleAddGuest = (e) => {
         e.preventDefault();
-        const cleanUsername = newGuestForm.username.trim().toLowerCase().replace(/\s+/g, '');
+        const cleanUsername = (newGuestForm.username.trim() || newGuestForm.name.toLowerCase().replace(/[^a-z0-9]/g, '') + Math.floor(10 + Math.random() * 89)).toLowerCase().replace(/\s+/g, '');
         if (guests.some((g) => g.username?.toLowerCase() === cleanUsername)) {
           showToast('Username anak kos sudah digunakan.', 'error');
           return;
         }
-        const pickedRoom = rooms.find((r) => r.id === (newGuestForm.roomId || rooms[0]?.id));
+        const pickedRoom = rooms.find((r) => r.id === newGuestForm.roomId);
         const created = {
           id: generateId('tenant'),
           name: newGuestForm.name.trim(),
           username: cleanUsername,
-          password: newGuestForm.password.trim(),
+          password: newGuestForm.password.trim() || '123456',
           phone: newGuestForm.phone.trim(),
           city: newGuestForm.city.trim() || 'Indonesia',
           role: 'tenant',
@@ -1127,8 +1149,8 @@
           roomLabel: pickedRoom?.name || 'Belum pilih kamar',
           stayStatus: newGuestForm.stayStatus,
           checkInDate: new Date().toISOString().split('T')[0],
-          contractEndDate: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-          durationLabel: newGuestForm.durationLabel,
+          contractEndDate: '',
+          durationLabel: 'Aktif',
           avatar: IMAGES.makeAvatar(newGuestForm.name.trim().slice(0, 2).toUpperCase(), '#EC1C69', '#10B981'),
           status: 'active'
         };
@@ -1138,20 +1160,21 @@
           rooms: pickedRoom && newGuestForm.stayStatus === 'menginap' ? prev.rooms.map((r) => r.id === pickedRoom.id ? { ...r, status: 'occupied', guestName: created.name } : r) : prev.rooms
         }));
         setAddGuestOpen(false);
-        setNewGuestForm({ name: '', phone: '', city: '', roomId: rooms[0]?.id || '', stayStatus: 'menginap', durationLabel: 'Bulanan Aktif', username: '', password: '' });
-        showToast(`Tamu "${created.name}" & akun login (@${created.username}) berhasil dibuat!`);
+        setNewGuestForm({ name: '', phone: '', city: '', roomId: rooms[0]?.id || '', stayStatus: 'menginap', username: '', password: '' });
+        showToast(`Tamu "${created.name}" & akun (@${created.username}) berhasil dibuat!`);
       };
 
       const handleUpdateCreds = (e) => {
         e.preventDefault();
+        if (!selectedGuest) return;
         const cleanUsername = credForm.username.trim().toLowerCase().replace(/\s+/g, '');
-        if (!cleanUsername || !credForm.password.trim()) return;
+        if (!cleanUsername || !credForm.password.trim()) { showToast('Username & Password wajib diisi.', 'error'); return; }
         setData((prev) => ({
           ...prev,
           users: prev.users.map((u) => u.id === selectedGuest.id ? { ...u, username: cleanUsername, password: credForm.password.trim() } : u)
         }));
-        setSelectedGuest((prev) => ({ ...prev, username: cleanUsername, password: credForm.password.trim() }));
-        showToast('Kredensial login anak kos diperbarui!');
+        setSelectedGuest((prev) => prev ? { ...prev, username: cleanUsername, password: credForm.password.trim() } : null);
+        showToast('Kredensial login anak kos berhasil diperbarui!');
       };
 
       const handleRecordCash = (e) => {
@@ -1179,74 +1202,66 @@
         <div className="space-y-3.5 relative">
           <div className="relative">
             <Icons.Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari nama, No. HP, atau nomor kamar..." className={`w-full pl-10 pr-3.5 py-2.5 rounded-xl border text-xs ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`} />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari nama, No. HP, atau kamar..." className={`w-full pl-10 pr-3.5 py-2.5 rounded-xl border text-xs ${darkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-800'}`} />
           </div>
 
           <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
             {[
-              { id: 'all', label: `Semua Tamu (${guests.length})`, cls: 'border-[#EC1C69]' },
-              { id: 'menginap', label: `Sedang Menginap (${menginapCount})`, cls: 'border-emerald-300 text-emerald-700' },
-              { id: 'booking', label: `Akan Datang (${bookingCount})`, cls: 'border-pink-300 text-[#EC1C69]' },
-              { id: 'selesai', label: `Riwayat (${selesaiCount})`, cls: 'border-slate-300 text-slate-600' }
+              { id: 'all', label: `Semua (${guests.length})` },
+              { id: 'menginap', label: `Menginap (${menginapCount})` },
+              { id: 'booking', label: `Booking (${bookingCount})` },
+              { id: 'selesai', label: `Selesai (${selesaiCount})` }
             ].map((f) => (
-              <button key={f.id} onClick={() => setTabFilter(f.id)} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border ${tabFilter === f.id ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : `bg-white ${f.cls}`}`}>
+              <button key={f.id} onClick={() => setTabFilter(f.id)} className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11px] font-bold border ${tabFilter === f.id ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-300 border-slate-700' : 'bg-white text-slate-600 border-slate-200'}`}>
                 {f.label}
               </button>
             ))}
           </div>
 
-          <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-3.5 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-gradient-to-r from-white to-pink-50/60'}`}>
+          <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-3.5 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-white'}`}>
             <EmeraldRibbonOverlay />
             <div className="relative z-10">
-              <p className={`text-xs font-semibold ${darkMode ? 'text-slate-200' : 'text-slate-700'}`}>
-                Total Pengguna / Tamu Terdaftar: <span className={`font-extrabold text-sm ${darkMode ? 'text-white' : 'text-slate-900'}`}>{guests.length} Orang</span>
-              </p>
-              <div className="flex items-center gap-2 flex-wrap mt-2.5">
+              <p className="text-xs font-semibold">Total Penghuni / Tamu: <span className="font-extrabold text-sm">{guests.length} Orang</span></p>
+              <div className="flex items-center gap-2 flex-wrap mt-2">
                 <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">Menginap: {menginapCount}</span>
                 <span className="px-2.5 py-1 rounded-full bg-pink-100 text-[#EC1C69] text-[10px] font-bold">Booking: {bookingCount}</span>
-                <span className="px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold">Selesai: {selesaiCount}</span>
+                <span className="px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold">Selesai: {selesaiCount}</span>
               </div>
             </div>
           </div>
 
           <div className="space-y-3 pb-14">
             {filteredGuests.length === 0 ? (
-              <div className="rounded-2xl p-8 bg-white border border-dashed border-slate-200 text-center">
-                <p className="text-xs font-bold text-slate-600">Belum ada tamu / anak kos terdaftar.</p>
-                <p className="text-[11px] text-slate-400 mt-1">Tekan tombol + Tambah Tamu di kanan bawah.</p>
+              <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-slate-200">
+                <p className="text-xs font-bold text-slate-500">Belum ada tamu / anak kos terdaftar.</p>
+                <button onClick={() => setAddGuestOpen(true)} className="mt-2.5 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Tamu</button>
               </div>
-            ) : (
-              filteredGuests.map((guest) => {
-                const isBooking = guest.stayStatus === 'booking';
-                const isDone = guest.stayStatus === 'selesai';
-                const waNum = (guest.phone || '').replace(/\D/g, '').replace(/^0/, '62');
-                return (
-                  <div key={guest.id} className={`rounded-2xl p-3.5 border shadow-sm flex gap-3 items-start ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                    <img src={guest.avatar || IMAGES.makeAvatar(guest.name?.slice(0, 2))} alt={guest.name} className="w-12 h-12 rounded-full object-cover shrink-0 border border-slate-100" />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-1.5">
-                        <h4 className={`text-[14px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{guest.name}</h4>
-                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isBooking ? 'bg-pink-50 text-[#EC1C69]' : isDone ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}`}>
-                          {isBooking ? 'Booking' : isDone ? 'Selesai' : 'Sedang Menginap'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] font-semibold text-slate-600 mt-0.5">{guest.roomLabel}</p>
-                      <p className="text-[11px] text-slate-500">No. HP: {guest.phone} • @{guest.username}</p>
-                      <div className="flex items-center justify-end gap-2 mt-2.5">
-                        <a href={`https://wa.me/${waNum}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1">
-                          <Icons.Chat className="w-3.5 h-3.5 text-emerald-600" /> WhatsApp
+            ) : filteredGuests.map((guest) => {
+              const waNum = (guest.phone || '').replace(/\D/g, '').replace(/^0/, '62');
+              return (
+                <div key={guest.id} className={`rounded-2xl p-3.5 border shadow-xs flex gap-3 items-start ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+                  <img src={guest.avatar || IMAGES.makeAvatar(guest.name?.slice(0, 2))} alt={guest.name} className="w-11 h-11 rounded-full object-cover shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-1.5">
+                      <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{guest.name}</h4>
+                      <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${guest.stayStatus === 'booking' ? 'bg-pink-50 text-[#EC1C69]' : guest.stayStatus === 'selesai' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}`}>
+                        {guest.stayStatus === 'booking' ? 'Booking' : guest.stayStatus === 'selesai' ? 'Selesai' : 'Menginap'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-semibold text-slate-600 mt-0.5">{guest.roomLabel}</p>
+                    <p className="text-[11px] text-slate-500">WA: {guest.phone} • @{guest.username}</p>
+                    <div className="flex items-center justify-end gap-2 mt-2.5">
+                      {waNum && (
+                        <a href={`https://wa.me/${waNum}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold flex items-center gap-1">
+                          <Icons.Chat className="w-3.5 h-3.5 text-emerald-600" /> WA
                         </a>
-                        {isBooking ? (
-                          <button onClick={() => { setData((prev) => ({ ...prev, users: prev.users.map((u) => u.id === guest.id ? { ...u, stayStatus: 'menginap' } : u), rooms: prev.rooms.map((r) => r.id === guest.roomId ? { ...r, status: 'occupied', guestName: guest.name } : r) })); showToast(`${guest.name} resmi Check-In!`); }} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Konfirmasi Check-In</button>
-                        ) : (
-                          <button onClick={() => setSelectedGuest(guest)} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Detail Reservasi</button>
-                        )}
-                      </div>
+                      )}
+                      <button onClick={() => setSelectedGuest(guest)} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Kelola & Bayar</button>
                     </div>
                   </div>
-                );
-              })
-            )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="fixed bottom-24 right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
@@ -1260,41 +1275,42 @@
             <form onSubmit={handleAddGuest} className="space-y-3">
               <div><label className="block text-xs font-bold mb-1">Nama Lengkap *</label><input required value={newGuestForm.name} onChange={(e) => setNewGuestForm({ ...newGuestForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
-                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               </div>
               <div>
                 <label className="block text-xs font-bold mb-1">Pilih Kamar</label>
                 <select value={newGuestForm.roomId} onChange={(e) => setNewGuestForm({ ...newGuestForm, roomId: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white">
-                  {rooms.length === 0 ? <option value="">Belum ada kamar</option> : rooms.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.tier})</option>)}
+                  <option value="">-- Pilih Kamar --</option>
+                  {rooms.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.tier})</option>)}
                 </select>
               </div>
-              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
-                <p className="text-[11px] font-extrabold text-emerald-800 flex items-center gap-1.5"><Icons.Lock className="w-3.5 h-3.5" /> Kredensial Login Anak Kos</p>
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                <p className="text-[11px] font-extrabold text-emerald-800 flex items-center gap-1"><Icons.Lock className="w-3.5 h-3.5" /> Kredensial Login Anak Kos</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <div><label className="block text-[11px] font-bold text-slate-600 mb-1">Username *</label><input required value={newGuestForm.username} onChange={(e) => setNewGuestForm({ ...newGuestForm, username: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" /></div>
-                  <div><label className="block text-[11px] font-bold text-slate-600 mb-1">Password *</label><input required value={newGuestForm.password} onChange={(e) => setNewGuestForm({ ...newGuestForm, password: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" /></div>
+                  <input required value={newGuestForm.username} onChange={(e) => setNewGuestForm({ ...newGuestForm, username: e.target.value })} placeholder="Username" className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" />
+                  <input required value={newGuestForm.password} onChange={(e) => setNewGuestForm({ ...newGuestForm, password: e.target.value })} placeholder="Password" className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800" />
                 </div>
               </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Simpan Tamu & Buat Akun Login</button>
+              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Simpan Tamu & Akun Login</button>
             </form>
           </BottomSheetModal>
 
-          <BottomSheetModal open={!!selectedGuest} onClose={() => setSelectedGuest(null)} title={`Reservasi: ${selectedGuest?.name || ''}`} darkMode={darkMode}>
+          <BottomSheetModal open={!!selectedGuest} onClose={() => setSelectedGuest(null)} title={`Kelola: ${selectedGuest?.name || ''}`} darkMode={darkMode}>
             {selectedGuest && (
               <div className="space-y-4">
-                <div className="p-3.5 rounded-2xl bg-pink-50/50 border border-pink-100 text-xs space-y-1">
-                  <p className="font-extrabold text-slate-900 text-sm">{selectedGuest.name}</p>
+                <div className="p-3 rounded-2xl bg-pink-50/50 border border-pink-100 text-xs space-y-1">
+                  <p className="font-extrabold text-slate-900">{selectedGuest.name}</p>
                   <p className="text-slate-600">{selectedGuest.roomLabel}</p>
                   <p className="text-slate-500">Lama Tinggal: {calcStayDuration(selectedGuest.checkInDate)}</p>
                 </div>
 
-                <form onSubmit={handleUpdateCreds} className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
+                <form onSubmit={handleUpdateCreds} className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-extrabold text-emerald-800 flex items-center gap-1.5"><Icons.Lock className="w-3.5 h-3.5" /> Akun Login Anak Kos</p>
-                    <a href={`https://wa.me/${(selectedGuest.phone || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(`Halo ${selectedGuest.name}, berikut akun login dashboard *${property?.name || 'Kos'}* Anda:\nUsername: ${credForm.username}\nPassword: ${credForm.password}`)}`} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold flex items-center gap-1">
-                      <Icons.Chat className="w-3 h-3" /> Kirim ke WA
-                    </a>
+                    <p className="text-xs font-extrabold text-emerald-800 flex items-center gap-1"><Icons.Lock className="w-3.5 h-3.5" /> Akun Login Anak Kos</p>
+                    {selectedGuest.phone && (
+                      <a href={`https://wa.me/${selectedGuest.phone.replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(`Halo ${selectedGuest.name}, akun login *${property?.name || 'HomeStay'}*:\nUsername: ${credForm.username}\nPassword: ${credForm.password}`)}`} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold">Kirim WA</a>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <input required value={credForm.username} onChange={(e) => setCredForm({ ...credForm, username: e.target.value })} placeholder="Username" className="px-2.5 py-2 rounded-xl border border-emerald-200 bg-white text-xs text-slate-800" />
@@ -1802,6 +1818,7 @@
       const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
       const [globalSearchQuery, setGlobalSearchQuery] = useState('');
       const [proModalOpen, setProModalOpen] = useState(false);
+      const [cloudStatus, setCloudStatus] = useState({ online: false, error: '' });
 
       const currentUser = data.users.find((u) => u.id === currentUserId) || null;
       const activeOwnerProperty = currentUser?.role === 'owner' ? data.properties.find((p) => p.ownerId === currentUser.id) : null;
@@ -1810,7 +1827,11 @@
         try {
           const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
           const res = await cloudFetchAll(cfg);
-          if (!res.ok) return null;
+          if (!res.ok) {
+            setCloudStatus({ online: false, error: res.error || 'Gagal terhubung' });
+            return null;
+          }
+          setCloudStatus({ online: true, error: '' });
           let latestUsers = null;
           setDataRaw((prev) => {
             const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
@@ -1833,6 +1854,7 @@
           });
           return latestUsers;
         } catch (err) {
+          setCloudStatus({ online: false, error: err?.message || 'Koneksi gagal' });
           return null;
         }
       };
@@ -1938,7 +1960,14 @@
             property={activeOwnerProperty}
             subSettings={data.subscriptionSettings}
             isExpired={isSubExpired}
+            cloudStatus={cloudStatus}
             toast={toast}
+            onSubmitProof={handleSubmitSubscriptionProof}
+            onRefreshPaymentInfo={async () => {
+              const ok = await pullFromCloud();
+              if (ok !== null) showToast('Data QRIS & Rekening terbaru berhasil dimuat!');
+              else showToast('Belum terhubung ke Supabase Cloud. Cek tabel homestay_cloud_state.', 'error');
+            }}
             onCheckStatus={async () => {
               const cloudUsers = await pullFromCloud();
               const latest = loadSafeData();
