@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>StayComfort • Manajemen Kos & Homestay</title>
+  <title>HomeStay • Manajemen Kos & Homestay</title>
   <!-- Font Inter untuk tipografi modern & bersih -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -110,7 +110,7 @@
               </linearGradient>
             </defs>
             <rect width="100" height="100" rx="50" fill="url(#g)"/>
-            <text x="50" y="59" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="36" font-weight="800">${initials || 'SC'}</text>
+            <text x="50" y="59" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="36" font-weight="800">${initials || 'HS'}</text>
           </svg>
         `)
     };
@@ -388,11 +388,11 @@
       };
 
       const waUrl = `https://wa.me/${(settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(
-        `Halo Admin StayComfort, saya ${owner?.name} ingin konfirmasi pembayaran langganan PRO Tahunan sebesar ${formatIDR(price)}.`
+        `Halo Admin HomeStay, saya ${owner?.name} ingin konfirmasi pembayaran langganan PRO Tahunan sebesar ${formatIDR(price)}.`
       )}`;
 
       return (
-        <BottomSheetModal open={open} onClose={onClose} title="Langganan PRO StayComfort (Tahunan)" darkMode={darkMode}>
+        <BottomSheetModal open={open} onClose={onClose} title="Langganan PRO HomeStay (Tahunan)" darkMode={darkMode}>
           <div className="space-y-4">
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white flex items-center justify-between">
               <div>
@@ -455,6 +455,198 @@
             </form>
           </div>
         </BottomSheetModal>
+      );
+    }
+
+    // =========================================================================
+    // GERBANG AKTIVASI AKUN BERBAYAR (WAJIB TRANSFER & KONFIRMASI ADMIN)
+    // =========================================================================
+    function ActivationGateScreen({ owner, property, subSettings, isExpired, toast, onSubmitProof, onCheckStatus, onLogout }) {
+      const [method, setMethod] = useState('qris');
+      const [proofNote, setProofNote] = useState('');
+      const [copied, setCopied] = useState(false);
+      const [resubmitMode, setResubmitMode] = useState(false);
+
+      const settings = subSettings || INITIAL_DATA.subscriptionSettings;
+      const price = Number(settings.annualPrice || 150000);
+      const isPending = owner?.subscriptionStatus === 'pending' && !resubmitMode;
+
+      const handleCopyRek = () => {
+        copyTextSafe(settings.accountNumber || '');
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      };
+
+      const waUrl = `https://wa.me/${(settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(
+        `Halo Admin HomeStay, saya ${owner?.name} (${property?.name || 'Pemilik Kontrakan'}) sudah melakukan transfer aktivasi akun sebesar ${formatIDR(price)} via ${method === 'qris' ? 'QRIS' : 'Bank Transfer'}. Mohon konfirmasi aktivasi akun saya.`
+      )}`;
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!proofNote.trim()) return;
+        onSubmitProof(method, proofNote.trim());
+        setProofNote('');
+        setResubmitMode(false);
+      };
+
+      return (
+        <div className="min-h-screen bg-gradient-to-b from-pink-50 via-white to-emerald-50 flex items-center justify-center p-4">
+          {toast && (
+            <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-lg text-xs font-bold border max-w-[90vw] ${toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-white border-emerald-200 text-emerald-700'}`}>
+              {toast.message}
+            </div>
+          )}
+
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-pink-100 overflow-hidden">
+            <div className="relative p-5 bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold opacity-90 flex items-center gap-1.5">
+                    <Icons.Lock className="w-3.5 h-3.5" /> {isExpired ? 'Masa Aktif Langganan Habis' : 'Aktivasi Akun Berbayar HomeStay'}
+                  </p>
+                  <h1 className="text-lg font-extrabold truncate mt-0.5">{property?.name || 'HomeStay'}</h1>
+                  <p className="text-[11px] opacity-90 truncate">Pemilik: {owner?.name}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="shrink-0 px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Icons.LogOut className="w-3.5 h-3.5" /> Keluar
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {isPending ? (
+                <div className="text-center space-y-4 py-2">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-500 flex items-center justify-center">
+                    <Icons.Clock className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">Menunggu Konfirmasi Admin Utama</h2>
+                    <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                      Konfirmasi pembayaran Anda sebesar <b className="text-[#EC1C69]">{formatIDR(price)}/tahun</b> telah terkirim. Selama Admin Utama belum mengaktifkan akun Anda, fitur dashboard belum dapat dibuka.
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
+                    Begitu Admin Utama menyetujui di Panel Admin, aplikasi HomeStay Anda akan otomatis terbuka & aktif selama 1 tahun.
+                  </div>
+
+                  <div className="space-y-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={onCheckStatus}
+                      className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md"
+                    >
+                      Cek Status Aktivasi Sekarang
+                    </button>
+                    {settings.adminWa && (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                      >
+                        <Icons.Chat className="w-4 h-4" /> Hubungi Admin Utama via WhatsApp
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setResubmitMode(true)}
+                      className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px]"
+                    >
+                      Kirim Ulang Bukti Pembayaran
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="p-3.5 rounded-2xl bg-pink-50/70 border border-pink-200 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-bold text-[#EC1C69]">Biaya Keaktifan Akun (1 Tahun)</p>
+                      <p className="text-xl font-extrabold text-slate-900">{formatIDR(price)} <span className="text-xs font-medium text-slate-500">/ tahun</span></p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full bg-white border border-pink-200 text-[#EC1C69] text-[10px] font-extrabold">Wajib Aktif</span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Pilih metode pembayaran <b>QRIS</b> atau <b>Bank Transfer</b> di bawah ini, lalu tekan <b>Konfirmasi Pembayaran</b> agar Admin Utama segera mengaktifkan akun Anda.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMethod('qris')}
+                      className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'qris' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}
+                    >
+                      <Icons.QrCode className="w-4 h-4" /> QRIS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMethod('bank')}
+                      className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'bank' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}
+                    >
+                      <Icons.Card className="w-4 h-4" /> Bank Transfer
+                    </button>
+                  </div>
+
+                  {method === 'qris' ? (
+                    <div className="p-4 rounded-2xl border-2 border-dashed border-pink-200 bg-pink-50/30 text-center">
+                      {settings.qrisImage ? (
+                        <img src={settings.qrisImage} alt="QRIS HomeStay" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 object-contain shadow-sm" />
+                      ) : (
+                        <div className="py-5 text-slate-500">
+                          <Icons.QrCode className="w-16 h-16 mx-auto mb-2 text-slate-400" />
+                          <p className="text-xs font-bold">Barcode QRIS belum diunggah Admin Utama.</p>
+                        </div>
+                      )}
+                      <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS & transfer {formatIDR(price)}</p>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'BANK BELUM DIATUR'}</span>
+                        {settings.accountNumber && (
+                          <button type="button" onClick={handleCopyRek} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
+                            {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />}
+                            {copied ? 'Disalin' : 'Salin No. Rek'}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-lg font-extrabold tracking-wide text-slate-900">{settings.accountNumber || 'Belum diatur Admin'}</p>
+                      <p className="text-xs text-slate-600">a.n. <b>{settings.accountHolder || '-'}</b></p>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">{settings.instructions}</p>
+
+                  <form onSubmit={handleSubmit} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
+                      <input
+                        required
+                        value={proofNote}
+                        onChange={(e) => setProofNote(e.target.value)}
+                        placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                      />
+                    </div>
+                    <button type="submit" className="w-full py-3 rounded-xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 hover:opacity-95 text-white font-bold text-xs shadow-md">
+                      Konfirmasi Pembayaran ({formatIDR(price)})
+                    </button>
+                    {settings.adminWa && (
+                      <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
+                        <Icons.Chat className="w-4 h-4" /> Kirim Bukti via WhatsApp Admin
+                      </a>
+                    )}
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       );
     }
 
@@ -1147,7 +1339,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `backup-staycomfort-${new Date().toISOString().split('T')[0]}.json`;
+        a.download = `backup-homestay-${new Date().toISOString().split('T')[0]}.json`;
         a.click();
         URL.revokeObjectURL(url);
         showToast('Backup laporan berhasil diunduh!');
@@ -1279,7 +1471,7 @@
           mitraId: `SC-${Math.floor(100000 + Math.random() * 900000)}`,
           avatar: IMAGES.makeAvatar(regForm.ownerName.trim().slice(0, 2).toUpperCase(), '#EC1C69', '#10B981'),
           status: 'active',
-          subscriptionStatus: 'trial',
+          subscriptionStatus: 'unpaid',
           subscriptionExpiresAt: null,
           joinedAt: new Date().toISOString().split('T')[0]
         };
@@ -1318,7 +1510,7 @@
           <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-pink-100 p-6">
             <div className="flex flex-col items-center text-center mb-5">
               <StayComfortLogo />
-              <h1 className="text-2xl font-extrabold text-[#EC1C69] mt-1">StayComfort</h1>
+              <h1 className="text-2xl font-extrabold text-[#EC1C69] mt-1">HomeStay</h1>
               <p className="text-xs text-slate-500">Aplikasi Manajemen Kos & Home Stay Multi-Owner</p>
             </div>
 
@@ -1371,7 +1563,7 @@
                   </div>
                 </div>
                 <div><label className="block text-xs font-bold text-slate-700 mb-1">Nomor WA *</label><input required value={regForm.phone} onChange={(e) => setRegForm({ ...regForm, phone: e.target.value })} placeholder="0812xxxxxxxx" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs" /></div>
-                <button type="submit" className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs shadow-md">Daftar & Masuk Dashboard</button>
+                <button type="submit" className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs shadow-md">Daftar & Lanjut Aktivasi Akun</button>
               </form>
             )}
 
@@ -1403,7 +1595,7 @@
 
       const ownerWaRaw = myProperty?.contactWa || myOwner?.phone || '';
       const ownerWaClean = ownerWaRaw.replace(/\D/g, '').replace(/^0/, '62');
-      const propertyTitle = myProperty?.name || 'StayComfort';
+      const propertyTitle = myProperty?.name || 'HomeStay';
 
       useEffect(() => { document.title = `${propertyTitle} • Portal Anak Kos`; }, [propertyTitle]);
 
@@ -1573,8 +1765,8 @@
       }, []);
 
       useEffect(() => {
-        if (currentUser?.role === 'owner') document.title = activeOwnerProperty?.name || 'StayComfort';
-        else if (!currentUser) document.title = 'StayComfort • Masuk & Daftar';
+        if (currentUser?.role === 'owner') document.title = activeOwnerProperty?.name || 'HomeStay';
+        else if (!currentUser) document.title = 'HomeStay • Masuk & Daftar';
       }, [currentUser, activeOwnerProperty]);
 
       const showToast = (message, type = 'success') => {
@@ -1582,19 +1774,72 @@
         setTimeout(() => setToast(null), 3200);
       };
 
+      const handleSubmitSubscriptionProof = (method, proofNote) => {
+        if (!currentUser) return;
+        const newSubPay = {
+          id: generateId('subpay'),
+          ownerId: currentUser.id,
+          ownerName: currentUser.name,
+          ownerPhone: currentUser.phone,
+          amount: Number(data.subscriptionSettings?.annualPrice || 150000),
+          method,
+          proofNote,
+          status: 'pending',
+          paidAt: new Date().toISOString().split('T')[0]
+        };
+        setData((prev) => ({
+          ...prev,
+          subscriptionPayments: [newSubPay, ...(prev.subscriptionPayments || [])],
+          users: prev.users.map((u) => u.id === currentUser.id ? { ...u, subscriptionStatus: 'pending' } : u)
+        }));
+        setProModalOpen(false);
+        showToast('Konfirmasi pembayaran terkirim! Menunggu persetujuan Admin Utama.');
+      };
+
       if (!currentUser) {
-        return <AuthScreen data={data} setData={setData} onLoginSuccess={(user) => { setCurrentUserId(user.id); setActiveTab('beranda'); showToast(`Selamat datang, ${user.name}!`); }} toast={toast} showToast={showToast} />;
+        return <AuthScreen data={data} setData={setData} onLoginSuccess={(user) => { setCurrentUserId(user.id); setActiveTab('beranda'); showToast(user.role === 'owner' && user.subscriptionStatus !== 'pro' ? 'Silakan selesaikan pembayaran aktivasi akun.' : `Selamat datang, ${user.name}!`); }} toast={toast} showToast={showToast} />;
       }
 
       if (currentUser.role === 'tenant') {
         return <TenantDashboard tenant={currentUser} data={data} setData={setData} toast={toast} showToast={showToast} onLogout={() => setCurrentUserId(null)} />;
       }
 
+      // Cek status keaktifan langganan PRO Pemilik Kontrakan
+      const subDaysLeft = currentUser.subscriptionExpiresAt ? calcDaysLeft(currentUser.subscriptionExpiresAt) : null;
+      const isSubExpired = currentUser.subscriptionStatus === 'pro' && subDaysLeft !== null && subDaysLeft < 0;
+      const isOwnerActivePro = currentUser.subscriptionStatus === 'pro' && !isSubExpired;
+      const isExpiringSoon = isOwnerActivePro && subDaysLeft !== null && subDaysLeft <= 2;
+
+      // Kunci akses aplikasi selama Admin Utama belum mengaktifkan akun berbayar
+      if (!isOwnerActivePro) {
+        return (
+          <ActivationGateScreen
+            owner={currentUser}
+            property={activeOwnerProperty}
+            subSettings={data.subscriptionSettings}
+            isExpired={isSubExpired}
+            toast={toast}
+            onSubmitProof={handleSubmitSubscriptionProof}
+            onCheckStatus={() => {
+              const latest = loadSafeData();
+              setData(latest);
+              const refreshedOwner = latest.users.find((u) => u.id === currentUser.id);
+              if (refreshedOwner?.subscriptionStatus === 'pro') {
+                showToast('Selamat! Akun HomeStay Anda sudah aktif!');
+              } else {
+                showToast('Akun masih menunggu konfirmasi Admin Utama.', 'error');
+              }
+            }}
+            onLogout={() => setCurrentUserId(null)}
+          />
+        );
+      }
+
       const myRooms = data.rooms.filter((r) => r.ownerId === currentUser.id);
       const myGuests = data.users.filter((u) => u.role === 'tenant' && u.ownerId === currentUser.id);
       const myPayments = data.payments.filter((p) => p.ownerId === currentUser.id);
       const pendingTransfers = myPayments.filter((p) => p.status === 'pending');
-      const appTitle = activeOwnerProperty?.name || 'StayComfort';
+      const appTitle = activeOwnerProperty?.name || 'HomeStay';
       const subtitleByTab = { beranda: 'Dashboard Pemilik', kamar: 'Daftar Kamar', pengguna: 'Pengguna & Tamu', seting: 'Seting & Akun' };
 
       return (
@@ -1622,7 +1867,7 @@
                   </button>
                   <button onClick={() => setNotifOpen(true)} className={`relative w-9 h-9 rounded-full border flex items-center justify-center ${darkMode ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-600'}`}>
                     <Icons.Bell className="w-4 h-4" />
-                    {pendingTransfers.length > 0 && <span className="w-2.5 h-2.5 rounded-full bg-[#EC1C69] absolute top-1.5 right-1.5 ring-2 ring-white" />}
+                    {(pendingTransfers.length > 0 || isExpiringSoon) && <span className="w-2.5 h-2.5 rounded-full bg-[#EC1C69] absolute top-1.5 right-1.5 ring-2 ring-white" />}
                   </button>
                   <button onClick={() => setActiveTab('seting')} className="w-9 h-9 rounded-full overflow-hidden border-2 border-white shadow-sm">
                     <img src={currentUser.avatar || IMAGES.makeAvatar(currentUser.name?.slice(0, 2))} alt={currentUser.name} className="w-full h-full object-cover" />
@@ -1637,6 +1882,28 @@
             </header>
 
             <main className="flex-1 px-4 pb-24">
+              {/* NOTIFIKASI PERPANJANGAN LANGGANAN (H-2 SEBELUM MASA AKTIF HABIS) */}
+              {isExpiringSoon && (
+                <div className="mb-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-300 shadow-xs space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <Icons.AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-[11px] text-amber-950">
+                      <p className="font-extrabold">Pengingat Masa Perpanjangan Langganan!</p>
+                      <p className="text-amber-800 mt-0.5 leading-relaxed">
+                        Masa aktif akun HomeStay Anda akan berakhir {subDaysLeft === 0 ? 'hari ini' : `dalam ${subDaysLeft} hari lagi`} ({formatDateID(currentUser.subscriptionExpiresAt)}). Segera perpanjang agar akses aplikasi tidak terkunci.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProModalOpen(true)}
+                    className="w-full py-2 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold"
+                  >
+                    Perpanjang Langganan Sekarang
+                  </button>
+                </div>
+              )}
+
               {data.announcement?.enabled && (
                 <div className="mb-3 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start gap-2.5">
                   <Icons.Megaphone className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -1676,6 +1943,13 @@
             </nav>
 
             <BottomSheetModal open={notifOpen} onClose={() => setNotifOpen(false)} title="Notifikasi & Transfer Masuk" darkMode={darkMode}>
+              {isExpiringSoon && (
+                <div className="mb-3 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs">
+                  <p className="font-extrabold text-amber-900">Langganan Akan Berakhir ({subDaysLeft === 0 ? 'Hari Ini' : `${subDaysLeft} Hari Lagi`})</p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">Berakhir pada {formatDateID(currentUser.subscriptionExpiresAt)}.</p>
+                  <button onClick={() => { setNotifOpen(false); setProModalOpen(true); }} className="mt-2 px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Perpanjang Sekarang</button>
+                </div>
+              )}
               {pendingTransfers.length === 0 ? (
                 <div className="text-center py-6">
                   <Icons.CheckCircle className="w-9 h-9 text-emerald-500 mx-auto mb-2" />
@@ -1704,26 +1978,7 @@
               owner={currentUser}
               subSettings={data.subscriptionSettings}
               darkMode={darkMode}
-              onSubmitProof={(method, proofNote) => {
-                const newSubPay = {
-                  id: generateId('subpay'),
-                  ownerId: currentUser.id,
-                  ownerName: currentUser.name,
-                  ownerPhone: currentUser.phone,
-                  amount: Number(data.subscriptionSettings?.annualPrice || 150000),
-                  method,
-                  proofNote,
-                  status: 'pending',
-                  paidAt: new Date().toISOString().split('T')[0]
-                };
-                setData((prev) => ({
-                  ...prev,
-                  subscriptionPayments: [newSubPay, ...(prev.subscriptionPayments || [])],
-                  users: prev.users.map((u) => u.id === currentUser.id ? { ...u, subscriptionStatus: 'pending' } : u)
-                }));
-                setProModalOpen(false);
-                showToast('Konfirmasi langganan PRO terkirim! Menunggu verifikasi Admin Utama.');
-              }}
+              onSubmitProof={handleSubmitSubscriptionProof}
             />
           </div>
         </div>
