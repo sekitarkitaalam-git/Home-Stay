@@ -19,10 +19,10 @@
       }
     };
   </script>
-  <!-- React 18, ReactDOM 18 & Babel Standalone -->
+  <!-- React 18, ReactDOM 18 & Babel Standalone (versi terkunci agar memakai React.createElement klasik) -->
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <style>
     body { font-family: 'Inter', system-ui, sans-serif; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -36,9 +36,10 @@
     const { useState, useEffect, useRef } = React;
 
     // =========================================================================
-    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN index.html & SUPABASE)
+    // KONSTANTA PRODUKSI & SMART DELTA-SYNC ANTI-LIMIT (HEMAT KUOTA SUPABASE)
     // =========================================================================
     const STORAGE_KEY = 'huniasri_prod_state_v1';
+    const ADMIN_SYNC_META_KEY = 'huniasri_admin_sync_meta_v1';
     const DEFAULT_SUPABASE_CONFIG = {
       url: 'https://xvknhixavhshsdeautqe.supabase.co',
       anonKey: 'sb_publishable_Jq3inIuPXVYNwkWZUjjhnw_EUOFqIiU',
@@ -60,10 +61,18 @@
       return Array.from(map.values());
     };
 
-    const cloudFetchAll = async (cfg) => {
+    const loadAdminSyncMeta = () => {
+      try { return JSON.parse(localStorage.getItem(ADMIN_SYNC_META_KEY) || '{}') || {}; } catch (e) { return {}; }
+    };
+
+    const saveAdminSyncMeta = (meta) => {
+      try { localStorage.setItem(ADMIN_SYNC_META_KEY, JSON.stringify(meta)); } catch (e) {}
+    };
+
+    const cloudFetchTimestamps = async (cfg) => {
       if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
-      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,updated_at&id=in.(admin_settings,app_data)`, {
         headers: getSupabaseHeaders(cfg.anonKey),
         cache: 'no-store'
       });
@@ -73,30 +82,45 @@
         return { ok: false, status: res.status, error: msg };
       }
       const rows = await res.json();
-      const result = { ok: true, admin_settings: null, app_data: null };
-      if (Array.isArray(rows)) {
-        rows.forEach((r) => {
-          if (r.id === 'admin_settings') result.admin_settings = r.payload;
-          if (r.id === 'app_data') result.app_data = r.payload;
-        });
-      }
-      return result;
+      const timestamps = {};
+      if (Array.isArray(rows)) rows.forEach((r) => { timestamps[r.id] = r.updated_at || ''; });
+      return { ok: true, timestamps };
     };
 
-    const cloudUpsertRow = async (cfg, id, payload) => {
-      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
+    const cloudFetchRowsByIds = async (cfg, ids = []) => {
+      if (!cfg?.url || !cfg?.anonKey || ids.length === 0) return { ok: true, rows: {} };
       const cleanUrl = cfg.url.replace(/\/$/, '');
-      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
-        method: 'POST',
-        headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-        body: JSON.stringify([{ id, payload, updated_at: new Date().toISOString() }])
+      const filter = encodeURIComponent(`(${ids.join(',')})`);
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload,updated_at&id=in.${filter}`, {
+        headers: getSupabaseHeaders(cfg.anonKey),
+        cache: 'no-store'
       });
       if (!res.ok) {
         let msg = `HTTP ${res.status}`;
         try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
         return { ok: false, status: res.status, error: msg };
       }
-      return { ok: true };
+      const list = await res.json();
+      const rows = {};
+      if (Array.isArray(list)) list.forEach((r) => { rows[r.id] = { payload: r.payload, updated_at: r.updated_at }; });
+      return { ok: true, rows };
+    };
+
+    const cloudUpsertRow = async (cfg, id, payload) => {
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const updatedAt = new Date().toISOString();
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
+        method: 'POST',
+        headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify([{ id, payload, updated_at: updatedAt }])
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
+      }
+      return { ok: true, updated_at: updatedAt };
     };
 
     const DEFAULT_SUBSCRIPTION_SETTINGS = {
@@ -296,8 +320,11 @@
       const [testingSb, setTestingSb] = useState(false);
       const [cloudOnline, setCloudOnline] = useState(false);
       const [cloudError, setCloudError] = useState('');
+      const [ownerVisibleCount, setOwnerVisibleCount] = useState(25);
       const fileInputRef = useRef(null);
       const syncChannelRef = useRef(null);
+      const syncMetaRef = useRef(loadAdminSyncMeta());
+      const lastCheckTimeRef = useRef(0);
 
       const notifySameBrowser = () => {
         try {
@@ -305,41 +332,72 @@
         } catch (e) {}
       };
 
-      const pullFromCloud = async (silent = true) => {
+      // Smart Delta-Sync: HANYA cek updated_at (~150 byte) & hanya unduh payload jika ada data baru
+      const pullFromCloud = async (silent = true, force = false) => {
         try {
           const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
-          const res = await cloudFetchAll(cfg);
-          if (!res.ok) {
+          const tsRes = await cloudFetchTimestamps(cfg);
+          if (!tsRes.ok) {
             setCloudOnline(false);
-            setCloudError(res.error || 'Gagal terhubung ke Supabase');
-            if (!silent) showToast(`Gagal sinkron Supabase: ${res.error || 'Jalankan SQL tabel homestay_cloud_state di Supabase'}`, 'error');
+            setCloudError(tsRes.error || 'Gagal terhubung ke Supabase');
+            if (!silent) showToast(`Gagal sinkron Supabase: ${tsRes.error || 'Jalankan SQL tabel homestay_cloud_state di Supabase'}`, 'error');
             return false;
           }
           setCloudOnline(true);
           setCloudError('');
-          // Jika cloud belum punya admin_settings tapi lokal sudah punya QRIS/Rekening, langsung kirim ke cloud
-          if (!res.admin_settings && (qrisForm.qrisImage || qrisForm.accountNumber)) {
-            await cloudUpsertRow(cfg, 'admin_settings', {
+          lastCheckTimeRef.current = Date.now();
+
+          if (!tsRes.timestamps.admin_settings && (qrisForm.qrisImage || qrisForm.accountNumber)) {
+            const up = await cloudUpsertRow(cfg, 'admin_settings', {
               subscriptionSettings: qrisForm,
               announcement: annForm
             });
+            if (up.ok && up.updated_at) {
+              syncMetaRef.current = { ...syncMetaRef.current, admin_settings: up.updated_at };
+              saveAdminSyncMeta(syncMetaRef.current);
+            }
           }
+
+          const changedIds = ['admin_settings', 'app_data'].filter((id) => {
+            const remoteTs = tsRes.timestamps[id];
+            if (!remoteTs) return false;
+            return force || syncMetaRef.current[id] !== remoteTs;
+          });
+
+          if (changedIds.length === 0) {
+            if (!silent) showToast('Data sudah paling baru (tidak ada perubahan di Cloud).');
+            return true;
+          }
+
+          const fetchRes = await cloudFetchRowsByIds(cfg, changedIds);
+          if (!fetchRes.ok) return false;
+
+          const newMeta = { ...syncMetaRef.current };
+          changedIds.forEach((id) => {
+            if (fetchRes.rows[id]?.updated_at) newMeta[id] = fetchRes.rows[id].updated_at;
+          });
+          syncMetaRef.current = newMeta;
+          saveAdminSyncMeta(newMeta);
+
+          const adminSettingsRow = fetchRes.rows.admin_settings?.payload;
+          const appDataRow = fetchRes.rows.app_data?.payload;
+
           setData((prev) => {
             const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
-            if (res.admin_settings?.subscriptionSettings) {
-              next.subscriptionSettings = { ...DEFAULT_SUBSCRIPTION_SETTINGS, ...res.admin_settings.subscriptionSettings };
+            if (adminSettingsRow?.subscriptionSettings) {
+              next.subscriptionSettings = { ...DEFAULT_SUBSCRIPTION_SETTINGS, ...adminSettingsRow.subscriptionSettings };
               setQrisForm((qf) => (qf.accountNumber || qf.qrisImage ? qf : next.subscriptionSettings));
             }
-            if (res.admin_settings?.announcement) {
-              next.announcement = { ...next.announcement, ...res.admin_settings.announcement };
+            if (adminSettingsRow?.announcement) {
+              next.announcement = { ...next.announcement, ...adminSettingsRow.announcement };
             }
-            if (res.app_data) {
-              next.users = mergeById(res.app_data.users || [], prev.users || [], false);
-              next.properties = mergeById(res.app_data.properties || [], prev.properties || [], false);
-              next.rooms = mergeById(res.app_data.rooms || [], prev.rooms || [], false);
-              next.payments = mergeById(res.app_data.payments || [], prev.payments || [], false);
-              next.complaints = mergeById(res.app_data.complaints || [], prev.complaints || [], false);
-              next.subscriptionPayments = mergeById(res.app_data.subscriptionPayments || [], prev.subscriptionPayments || [], false);
+            if (appDataRow) {
+              next.users = mergeById(appDataRow.users || [], prev.users || [], false);
+              next.properties = mergeById(appDataRow.properties || [], prev.properties || [], false);
+              next.rooms = mergeById(appDataRow.rooms || [], prev.rooms || [], false);
+              next.payments = mergeById(appDataRow.payments || [], prev.payments || [], false);
+              next.complaints = mergeById(appDataRow.complaints || [], prev.complaints || [], false);
+              next.subscriptionPayments = mergeById(appDataRow.subscriptionPayments || [], prev.subscriptionPayments || [], false);
             }
             return next;
           });
@@ -362,8 +420,16 @@
           complaints: nextData.complaints,
           subscriptionPayments: nextData.subscriptionPayments
         });
-        if (res.ok) { setCloudOnline(true); setCloudError(''); }
-        else { setCloudError(res.error || 'Gagal menyimpan ke Cloud'); }
+        if (res.ok) {
+          setCloudOnline(true);
+          setCloudError('');
+          if (res.updated_at) {
+            syncMetaRef.current = { ...syncMetaRef.current, app_data: res.updated_at };
+            saveAdminSyncMeta(syncMetaRef.current);
+          }
+        } else {
+          setCloudError(res.error || 'Gagal menyimpan ke Cloud');
+        }
         notifySameBrowser();
         return res.ok;
       };
@@ -372,13 +438,20 @@
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
       }, [data]);
 
+      // Tidak lagi menarik data berulang-ulang setiap beberapa detik!
+      // Hanya cek saat pertama buka, saat kembali ke tab, atau saat tombol Sinkronkan ditekan.
       useEffect(() => {
-        pullFromCloud(true);
-        const timer = setInterval(() => pullFromCloud(true), 6000);
+        pullFromCloud(true, false);
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible' && Date.now() - lastCheckTimeRef.current > 15000) {
+            pullFromCloud(true, false);
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
         try {
           if (typeof BroadcastChannel !== 'undefined') {
             syncChannelRef.current = new BroadcastChannel('homestay_cloud_sync');
-            syncChannelRef.current.onmessage = () => pullFromCloud(true);
+            syncChannelRef.current.onmessage = () => pullFromCloud(true, false);
           }
         } catch (e) {}
         const syncStorage = (e) => {
@@ -388,7 +461,7 @@
         };
         window.addEventListener('storage', syncStorage);
         return () => {
-          clearInterval(timer);
+          document.removeEventListener('visibilitychange', onVisibility);
           window.removeEventListener('storage', syncStorage);
           try { if (syncChannelRef.current) syncChannelRef.current.close(); } catch (e) {}
         };
@@ -578,7 +651,7 @@
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button onClick={() => pullFromCloud(false)} className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold">
+                  <button onClick={() => pullFromCloud(false, true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold">
                     <Icons.Refresh className="w-3.5 h-3.5" /> Sinkronkan
                   </button>
                   <button onClick={() => setAdminUser(null)} className="px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 text-xs font-bold">Keluar Admin</button>
@@ -767,7 +840,7 @@
                     <tbody className="divide-y divide-slate-100">
                       {filteredOwners.length === 0 ? (
                         <tr><td colSpan={5} className="py-10 text-center text-slate-400">Belum ada pemilik kontrakan mendaftar.</td></tr>
-                      ) : filteredOwners.map((owner) => {
+                      ) : filteredOwners.slice(0, ownerVisibleCount).map((owner) => {
                         const dLeft = owner.subscriptionStatus === 'pro' ? calcDaysLeft(owner.subscriptionExpiresAt) : null;
                         return (
                         <tr key={owner.id}>
@@ -795,43 +868,14 @@
                     </tbody>
                   </table>
                 </div>
-              </div>
-            )}
-
-            {activeTab === 'announcement' && (
-              <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm max-w-2xl">
-                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2 mb-4"><Icons.Megaphone className="w-5 h-5 text-[#EC1C69]" /> Popup & Pengumuman</h2>
-                <form onSubmit={async (e) => { e.preventDefault(); const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG; setData((prev) => ({ ...prev, announcement: annForm })); await cloudUpsertRow(cfg, 'admin_settings', { subscriptionSettings: data.subscriptionSettings, announcement: annForm }); notifySameBrowser(); showToast('Pengumuman berhasil disimpan & disinkronkan!'); }} className="space-y-4">
-                  <label className="flex items-center gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                    <input type="checkbox" checked={annForm.enabled} onChange={(e) => setAnnForm({ ...annForm, enabled: e.target.checked })} className="w-4 h-4 accent-[#EC1C69]" />
-                    <span className="text-xs font-bold text-slate-700">Tampilkan Pengumuman di Dashboard Pemilik</span>
-                  </label>
-                  <input value={annForm.title} onChange={(e) => setAnnForm({ ...annForm, title: e.target.value })} placeholder="Judul Pengumuman" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-                  <textarea rows={4} value={annForm.message} onChange={(e) => setAnnForm({ ...annForm, message: e.target.value })} placeholder="Isi Pengumuman" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs" />
-                  <button type="submit" className="px-6 py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Simpan Pengumuman</button>
-                </form>
-              </div>
-            )}
-
-            {activeTab === 'properties' && (
-              <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm">
-                <h2 className="text-base font-extrabold text-slate-900 mb-4">Data Kontrakan Terdaftar ({data.properties.length})</h2>
-                {data.properties.length === 0 ? (
-                  <p className="text-center py-10 text-xs text-slate-400">Belum ada kontrakan terdaftar.</p>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {data.properties.map((prop) => {
-                      const owner = owners.find((o) => o.id === prop.ownerId);
-                      return (
-                        <div key={prop.id} className="p-4 rounded-2xl border border-slate-200 space-y-1">
-                          <h3 className="font-extrabold text-sm text-slate-900">{prop.name}</h3>
-                          <p className="text-xs text-slate-500">{prop.address}</p>
-                          <p className="text-xs text-slate-600">Pemilik: <b>{owner?.name || '-'}</b> ({owner?.phone || '-'})</p>
-                          <p className="text-xs font-semibold text-[#EC1C69]">{data.rooms.filter((r) => r.propertyId === prop.id).length} Kamar • {tenants.filter((t) => t.propertyId === prop.id).length} Anak Kos</p>
-                        </div>
-                      );
-                    })}
-                  </div>
+                {filteredOwners.length > ownerVisibleCount && (
+                  <button
+                    type="button"
+                    onClick={() => setOwnerVisibleCount((c) => c + 25)}
+                    className="mt-4 w-full py-2.5 rounded-xl bg-slate-50 hover:bg-pink-50 border border-slate-200 text-[#EC1C69] text-xs font-bold"
+                  >
+                    Tampilkan Lebih Banyak ({filteredOwners.length - ownerVisibleCount} pemilik lagi)
+                  </button>
                 )}
               </div>
             )}
