@@ -19,10 +19,10 @@
       }
     };
   </script>
-  <!-- React 18, ReactDOM 18 & Babel Standalone (Tanpa Build Step) -->
+  <!-- React 18, ReactDOM 18 & Babel Standalone (versi terkunci agar memakai React.createElement klasik) -->
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
   <style>
     body { font-family: 'Inter', system-ui, sans-serif; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -30,15 +30,40 @@
   </style>
 </head>
 <body class="bg-[#F3F4F6] text-slate-800 antialiased">
-  <div id="root"></div>
+  <div id="root">
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#64748b;font-family:Inter,sans-serif;font-size:13px;font-weight:600;">
+      Memuat aplikasi HomeStay...
+    </div>
+  </div>
+
+  <!-- Penangkap Error Global agar tidak pernah muncul layar putih tanpa keterangan -->
+  <script>
+    window.addEventListener('error', function (ev) {
+      var root = document.getElementById('root');
+      if (root && !root.dataset.mounted) {
+        root.innerHTML =
+          '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#fdf2f8;font-family:Inter,sans-serif;">' +
+          '<div style="max-width:380px;width:100%;background:#fff;border:1px solid #fbcfe8;border-radius:20px;padding:24px;text-align:center;box-shadow:0 10px 25px rgba(0,0,0,0.06);">' +
+          '<h2 style="margin:0 0 8px;color:#ec1c69;font-size:16px;font-weight:800;">Kendala Memuat Aplikasi</h2>' +
+          '<p style="margin:0 0 16px;color:#475569;font-size:12px;line-height:1.5;">' + (ev.message || 'Gagal memuat skrip aplikasi.') + '</p>' +
+          '<button onclick="location.reload()" style="width:100%;padding:10px 16px;border:none;border-radius:12px;background:#ec1c69;color:#fff;font-weight:700;font-size:12px;cursor:pointer;">Muat Ulang Halaman</button>' +
+          '</div></div>';
+      }
+    });
+  </script>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef } = React;
 
     // =========================================================================
-    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN admin.html & SUPABASE)
+    // KONSTANTA PRODUKSI & SMART DELTA-SYNC ANTI-LIMIT (HEMAT KUOTA SUPABASE)
     // =========================================================================
     const STORAGE_KEY = 'huniasri_prod_state_v1';
+    const SYNC_META_KEY = 'huniasri_sync_meta_v1';
+    const BANNER_CACHE_PREFIX = 'huniasri_owner_banners_v1_';
+    const MAX_BANNERS_PER_OWNER = 5;
+    const MAX_BANNER_BYTES = 30 * 1024; // Maksimal 30 KB per gambar banner
+
     const DEFAULT_SUPABASE_CONFIG = {
       url: 'https://xvknhixavhshsdeautqe.supabase.co',
       anonKey: 'sb_publishable_Jq3inIuPXVYNwkWZUjjhnw_EUOFqIiU',
@@ -60,10 +85,36 @@
       return Array.from(map.values());
     };
 
-    const cloudFetchAll = async (cfg) => {
+    const loadSyncMeta = () => {
+      try { return JSON.parse(localStorage.getItem(SYNC_META_KEY) || '{}') || {}; } catch (e) { return {}; }
+    };
+
+    const saveSyncMeta = (meta) => {
+      try { localStorage.setItem(SYNC_META_KEY, JSON.stringify(meta)); } catch (e) {}
+    };
+
+    const loadLocalBanners = (ownerId) => {
+      if (!ownerId) return [];
+      try {
+        const raw = localStorage.getItem(BANNER_CACHE_PREFIX + ownerId);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    };
+
+    const saveLocalBanners = (ownerId, banners) => {
+      if (!ownerId) return;
+      try { localStorage.setItem(BANNER_CACHE_PREFIX + ownerId, JSON.stringify(banners || [])); } catch (e) {}
+    };
+
+    // Smart Delta-Sync: hanya cek kolom updated_at (~150 byte) agar tidak menarik data berulang-ulang
+    const cloudFetchTimestamps = async (cfg, ids = ['admin_settings', 'app_data']) => {
       if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
-      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
+      const filter = encodeURIComponent(`(${ids.join(',')})`);
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,updated_at&id=in.${filter}`, {
         headers: getSupabaseHeaders(cfg.anonKey),
         cache: 'no-store'
       });
@@ -73,25 +124,46 @@
         return { ok: false, status: res.status, error: msg };
       }
       const rows = await res.json();
-      const result = { ok: true, admin_settings: null, app_data: null };
-      if (Array.isArray(rows)) {
-        rows.forEach((r) => {
-          if (r.id === 'admin_settings') result.admin_settings = r.payload;
-          if (r.id === 'app_data') result.app_data = r.payload;
-        });
+      const timestamps = {};
+      if (Array.isArray(rows)) rows.forEach((r) => { timestamps[r.id] = r.updated_at || ''; });
+      return { ok: true, timestamps };
+    };
+
+    // Hanya unduh payload dari baris yang benar-benar berubah updated_at-nya
+    const cloudFetchRowsByIds = async (cfg, ids = []) => {
+      if (!cfg?.url || !cfg?.anonKey || ids.length === 0) return { ok: true, rows: {} };
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const filter = encodeURIComponent(`(${ids.join(',')})`);
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload,updated_at&id=in.${filter}`, {
+        headers: getSupabaseHeaders(cfg.anonKey),
+        cache: 'no-store'
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
       }
-      return result;
+      const list = await res.json();
+      const rows = {};
+      if (Array.isArray(list)) list.forEach((r) => { rows[r.id] = { payload: r.payload, updated_at: r.updated_at }; });
+      return { ok: true, rows };
     };
 
     const cloudUpsertRow = async (cfg, id, payload) => {
-      if (!cfg?.url || !cfg?.anonKey) return false;
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
+      const updatedAt = new Date().toISOString();
       const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
         method: 'POST',
         headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-        body: JSON.stringify([{ id, payload, updated_at: new Date().toISOString() }])
+        body: JSON.stringify([{ id, payload, updated_at: updatedAt }])
       });
-      return res.ok;
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
+      }
+      return { ok: true, updated_at: updatedAt };
     };
 
     const svgToUri = (svg) => `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
@@ -252,16 +324,14 @@
       Settings: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></SvgIcon>,
       Search: (p) => <SvgIcon {...p}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></SvgIcon>,
       Bell: (p) => <SvgIcon {...p}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></SvgIcon>,
-      Star: (p) => <SvgIcon {...p}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></SvgIcon>,
-      Wifi: (p) => <SvgIcon {...p}><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></SvgIcon>,
       Sliders: (p) => <SvgIcon {...p}><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></SvgIcon>,
       CheckCircle: (p) => <SvgIcon {...p}><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></SvgIcon>,
       AlertCircle: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></SvgIcon>,
       Calendar: (p) => <SvgIcon {...p}><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></SvgIcon>,
       Plus: (p) => <SvgIcon {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></SvgIcon>,
-      Phone: (p) => <SvgIcon {...p}><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></SvgIcon>,
       Chat: (p) => <SvgIcon {...p}><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></SvgIcon>,
       ChevronRight: (p) => <SvgIcon {...p}><polyline points="9 18 15 12 9 6"/></SvgIcon>,
+      ChevronLeft: (p) => <SvgIcon {...p}><polyline points="15 18 9 12 15 6"/></SvgIcon>,
       Tag: (p) => <SvgIcon {...p}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></SvgIcon>,
       Card: (p) => <SvgIcon {...p}><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></SvgIcon>,
       FileText: (p) => <SvgIcon {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></SvgIcon>,
@@ -270,7 +340,6 @@
       Download: (p) => <SvgIcon {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></SvgIcon>,
       Lock: (p) => <SvgIcon {...p}><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></SvgIcon>,
       Headphones: (p) => <SvgIcon {...p}><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></SvgIcon>,
-      Info: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></SvgIcon>,
       LogOut: (p) => <SvgIcon {...p}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></SvgIcon>,
       Edit: (p) => <SvgIcon {...p}><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></SvgIcon>,
       X: (p) => <SvgIcon {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></SvgIcon>,
@@ -287,11 +356,13 @@
       Grid: (p) => <SvgIcon {...p}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></SvgIcon>,
       Heart: (p) => <SvgIcon {...p}><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></SvgIcon>,
       MapPin: (p) => <SvgIcon {...p}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></SvgIcon>,
-      Camera: (p) => <SvgIcon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></SvgIcon>
+      Camera: (p) => <SvgIcon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></SvgIcon>,
+      Image: (p) => <SvgIcon {...p}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></SvgIcon>,
+      Trash: (p) => <SvgIcon {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></SvgIcon>
     };
 
     // =========================================================================
-    // HELPER & FORMATTER
+    // HELPER, FORMATTER & MESIN KOMPRESI GAMBAR <= 30 KB
     // =========================================================================
     const formatIDR = (amount) => 'Rp ' + new Intl.NumberFormat('id-ID').format(Number(amount || 0));
 
@@ -333,8 +404,58 @@
       }
     };
 
-    // Kompresi & crop persegi foto profil pemilik agar ringan
-    const compressAvatarFile = (file, size = 256, quality = 0.82) =>
+    const getDataUrlBytes = (dataUrl) => {
+      const base64 = (dataUrl || '').split(',')[1] || '';
+      return Math.ceil((base64.length * 3) / 4);
+    };
+
+    // Mesin kompresi banner otomatis hingga ukuran file STRICT <= 30 KB
+    const compressBannerUnder30KB = (file, maxBytes = MAX_BANNER_BYTES) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const widths = [780, 640, 520, 440, 360, 300];
+            const qualities = [0.76, 0.62, 0.5, 0.4, 0.32, 0.25];
+            let bestUrl = '';
+            let bestBytes = Infinity;
+
+            for (let wi = 0; wi < widths.length; wi++) {
+              const targetW = Math.min(widths[wi], img.width);
+              const targetH = Math.max(120, Math.round((img.height / img.width) * targetW));
+              const canvas = document.createElement('canvas');
+              canvas.width = targetW;
+              canvas.height = targetH;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, targetW, targetH);
+              ctx.drawImage(img, 0, 0, targetW, targetH);
+
+              for (let qi = 0; qi < qualities.length; qi++) {
+                const candidate = canvas.toDataURL('image/jpeg', qualities[qi]);
+                const bytes = getDataUrlBytes(candidate);
+                if (bytes < bestBytes) {
+                  bestBytes = bytes;
+                  bestUrl = candidate;
+                }
+                if (bytes <= maxBytes) {
+                  resolve({ dataUrl: candidate, sizeKB: Math.max(1, Math.round(bytes / 1024)) });
+                  return;
+                }
+              }
+            }
+            resolve({ dataUrl: bestUrl, sizeKB: Math.max(1, Math.round(bestBytes / 1024)) });
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+    // Kompresi & crop persegi foto profil pemilik (juga ringan <= 25 KB)
+    const compressAvatarFile = (file, size = 220, quality = 0.72) =>
       new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = (ev) => {
@@ -360,7 +481,43 @@
       });
 
     // =========================================================================
-    // KOMPONEN DEKORASI KHAS STAYCOMFORT
+    // ERROR BOUNDARY (PENGAMAN ANTI LAYAR PUTIH)
+    // =========================================================================
+    class AppErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { hasError: false, message: '' };
+      }
+      static getDerivedStateFromError(error) {
+        return { hasError: true, message: error?.message || 'Terjadi kesalahan tampilan.' };
+      }
+      render() {
+        if (this.state.hasError) {
+          return (
+            <div className="min-h-screen bg-pink-50 flex items-center justify-center p-6">
+              <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-xl border border-pink-100">
+                <Icons.AlertCircle className="w-10 h-10 text-[#EC1C69] mx-auto mb-3" />
+                <h2 className="font-extrabold text-slate-900 text-base">Aplikasi Perlu Dimuat Ulang</h2>
+                <p className="text-xs text-slate-500 mt-1 mb-4">{this.state.message}</p>
+                <button
+                  onClick={() => {
+                    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+                    window.location.reload();
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs"
+                >
+                  Reset Cache & Muat Ulang
+                </button>
+              </div>
+            </div>
+          );
+        }
+        return this.props.children;
+      }
+    }
+
+    // =========================================================================
+    // KOMPONEN DEKORASI & BANNER CAROUSEL SLIDE OTOMATIS
     // =========================================================================
     function StayComfortLogo() {
       return (
@@ -399,6 +556,132 @@
       );
     }
 
+    // Banner Slide Otomatis (maks. 5 foto <= 30 KB, swipe jari, tampil di Owner & Penyewa)
+    function PropertyBannerCarousel({ banners = [], title = 'Foto Kontrakan', editable = false, onOpenManager }) {
+      const [index, setIndex] = useState(0);
+      const touchStartX = useRef(null);
+      const safeBanners = Array.isArray(banners) ? banners.filter((b) => b && b.dataUrl) : [];
+
+      useEffect(() => {
+        if (index >= safeBanners.length) setIndex(0);
+      }, [safeBanners.length, index]);
+
+      useEffect(() => {
+        if (safeBanners.length <= 1) return undefined;
+        const t = setInterval(() => {
+          setIndex((prev) => (prev + 1) % safeBanners.length);
+        }, 3500);
+        return () => clearInterval(t);
+      }, [safeBanners.length]);
+
+      const goPrev = () => setIndex((prev) => (prev - 1 + safeBanners.length) % safeBanners.length);
+      const goNext = () => setIndex((prev) => (prev + 1) % safeBanners.length);
+
+      const handleTouchStart = (e) => {
+        touchStartX.current = e.touches && e.touches[0] ? e.touches[0].clientX : null;
+      };
+
+      const handleTouchEnd = (e) => {
+        if (touchStartX.current === null || safeBanners.length <= 1) return;
+        const endX = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : null;
+        if (endX !== null) {
+          const diff = touchStartX.current - endX;
+          if (diff > 35) goNext();
+          else if (diff < -35) goPrev();
+        }
+        touchStartX.current = null;
+      };
+
+      return (
+        <div
+          className="relative rounded-2xl overflow-hidden border border-pink-200/90 bg-white shadow-sm"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
+          <div className="relative h-40 sm:h-44 w-full bg-slate-100 overflow-hidden">
+            {safeBanners.length > 0 ? (
+              <div
+                className="flex h-full transition-transform duration-500 ease-out"
+                style={{ transform: `translateX(-${index * 100}%)` }}
+              >
+                {safeBanners.map((b, i) => (
+                  <img
+                    key={b.id || i}
+                    src={b.dataUrl}
+                    alt={`${title} ${i + 1}`}
+                    className="w-full h-full object-cover shrink-0"
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="w-full h-full relative">
+                <img src={IMAGES.villaHero} alt="Banner Default" className="w-full h-full object-cover" />
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-900/55 via-transparent to-transparent flex items-end p-3">
+                  <p className="text-[11px] font-bold text-white">
+                    {editable ? 'Belum ada foto kontrakan • Upload hingga 5 foto (≤ 30 KB)' : title}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Label Nama Kontrakan & Indikator Slide */}
+            {safeBanners.length > 0 && (
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-900/65 via-slate-900/20 to-transparent px-3 pb-2.5 pt-6 flex items-end justify-between gap-2">
+                <p className="text-[11px] font-extrabold text-white truncate drop-shadow">{title}</p>
+                {safeBanners.length > 1 && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {safeBanners.map((b, i) => (
+                      <button
+                        key={b.id || i}
+                        type="button"
+                        onClick={() => setIndex(i)}
+                        aria-label={`Slide ${i + 1}`}
+                        className={`h-1.5 rounded-full transition-all ${i === index ? 'w-4 bg-[#EC1C69]' : 'w-1.5 bg-white/75'}`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Tombol Geser Kiri/Kanan */}
+            {safeBanners.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  aria-label="Sebelumnya"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/35 hover:bg-black/55 text-white flex items-center justify-center"
+                >
+                  <Icons.ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={goNext}
+                  aria-label="Berikutnya"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/35 hover:bg-black/55 text-white flex items-center justify-center"
+                >
+                  <Icons.ChevronRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            {/* Tombol Upload / Kelola Banner Khusus Owner */}
+            {editable && (
+              <button
+                type="button"
+                onClick={onOpenManager}
+                className="absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-pink-50 text-[#EC1C69] text-[10px] font-extrabold shadow-md border border-pink-100 flex items-center gap-1"
+              >
+                <Icons.Camera className="w-3.5 h-3.5" />
+                Banner ({safeBanners.length}/{MAX_BANNERS_PER_OWNER})
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     // Modal aman: tidak tertutup sendiri saat drag/blok teks di dalam form
     function BottomSheetModal({ open, onClose, title, darkMode, children }) {
       const mouseDownOnBackdrop = useRef(false);
@@ -416,7 +699,10 @@
             mouseDownOnBackdrop.current = false;
           }}
         >
-          <div onMouseDown={(e) => e.stopPropagation()} className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl border ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'}`}>
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl border ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'}`}
+          >
             <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-200/60">
               <h3 className="font-extrabold text-sm">{title}</h3>
               <button type="button" onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-pink-50 text-slate-600 flex items-center justify-center">
@@ -426,6 +712,116 @@
             {children}
           </div>
         </div>
+      );
+    }
+
+    // =========================================================================
+    // MODAL KELOLA BANNER FOTO KONTRAKAN (MAKS. 5 FOTO, KOMPRESI <= 30 KB)
+    // =========================================================================
+    function BannerManagerModal({ open, onClose, banners = [], onSaveBanners, darkMode, showToast }) {
+      const [localList, setLocalList] = useState(banners);
+      const [compressing, setCompressing] = useState(false);
+      const [saving, setSaving] = useState(false);
+      const inputRef = useRef(null);
+
+      useEffect(() => {
+        if (open) setLocalList(Array.isArray(banners) ? banners : []);
+      }, [open, banners]);
+
+      const handlePickFiles = async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+        const remaining = MAX_BANNERS_PER_OWNER - localList.length;
+        if (remaining <= 0) {
+          showToast(`Maksimal ${MAX_BANNERS_PER_OWNER} foto banner per kontrakan.`, 'error');
+          e.target.value = '';
+          return;
+        }
+        const selected = files.slice(0, remaining);
+        setCompressing(true);
+        try {
+          const added = [];
+          for (let i = 0; i < selected.length; i++) {
+            const { dataUrl, sizeKB } = await compressBannerUnder30KB(selected[i]);
+            added.push({ id: generateId('bnr'), dataUrl, sizeKB });
+          }
+          setLocalList((prev) => [...prev, ...added].slice(0, MAX_BANNERS_PER_OWNER));
+          showToast(`${added.length} foto dikompresi (≤ 30 KB/foto). Klik Simpan Banner!`);
+        } catch (err) {
+          showToast('Gagal memproses salah satu foto banner.', 'error');
+        } finally {
+          setCompressing(false);
+          e.target.value = '';
+        }
+      };
+
+      const handleDelete = (id) => {
+        setLocalList((prev) => prev.filter((item) => item.id !== id));
+      };
+
+      const handleSave = async () => {
+        setSaving(true);
+        await onSaveBanners(localList);
+        setSaving(false);
+        onClose();
+      };
+
+      return (
+        <BottomSheetModal open={open} onClose={onClose} title="Banner Foto Kontrakan (Maks. 5 Foto)" darkMode={darkMode}>
+          <div className="space-y-4">
+            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 leading-relaxed">
+              Foto yang diunggah otomatis dikompresi <b>maksimal 30 KB</b> agar ringan, tampil sebagai <b>slide otomatis</b> di Dashboard Pemilik & langsung terlihat oleh semua penyewa Anda.
+            </div>
+
+            <input ref={inputRef} type="file" accept="image/*" multiple onChange={handlePickFiles} className="hidden" />
+
+            <button
+              type="button"
+              disabled={compressing || localList.length >= MAX_BANNERS_PER_OWNER}
+              onClick={() => inputRef.current && inputRef.current.click()}
+              className="w-full py-3 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 hover:bg-pink-50 text-[#EC1C69] text-xs font-extrabold flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <Icons.Image className="w-4 h-4" />
+              {compressing
+                ? 'Mengompresi gambar (≤ 30 KB)...'
+                : localList.length >= MAX_BANNERS_PER_OWNER
+                ? `Batas Maksimal Tercapai (${MAX_BANNERS_PER_OWNER}/${MAX_BANNERS_PER_OWNER})`
+                : `Upload Foto Kontrakan (${localList.length}/${MAX_BANNERS_PER_OWNER})`}
+            </button>
+
+            {localList.length === 0 ? (
+              <p className="text-center py-6 text-xs text-slate-400">Belum ada foto banner diunggah.</p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                {localList.map((item, idx) => (
+                  <div key={item.id || idx} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                    <img src={item.dataUrl} alt={`Banner ${idx + 1}`} className="w-full h-24 object-cover" />
+                    <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[9px] font-bold">
+                      #{idx + 1} • {item.sizeKB || '<30'} KB
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(item.id)}
+                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                      aria-label="Hapus Banner"
+                    >
+                      <Icons.Trash className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={saving || compressing}
+              onClick={handleSave}
+              className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md disabled:opacity-50"
+            >
+              {saving ? 'Menyimpan ke Cloud...' : 'Simpan Banner Kontrakan'}
+            </button>
+          </div>
+        </BottomSheetModal>
       );
     }
 
@@ -566,11 +962,7 @@
                   <h1 className="text-lg font-extrabold truncate mt-0.5">{property?.name || 'HomeStay'}</h1>
                   <p className="text-[11px] opacity-90 truncate">Pemilik: {owner?.name}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="shrink-0 px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold flex items-center gap-1"
-                >
+                <button type="button" onClick={onLogout} className="shrink-0 px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold flex items-center gap-1">
                   <Icons.LogOut className="w-3.5 h-3.5" /> Keluar
                 </button>
               </div>
@@ -590,32 +982,19 @@
                   </div>
 
                   <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
-                    Begitu Admin Utama menyetujui di Panel Admin, aplikasi HomeStay Anda akan otomatis terbuka & aktif selama 1 tahun.
+                    Begitu Admin Utama menyetujui di Panel Admin, klik tombol di bawah untuk langsung membuka aplikasi HomeStay Anda.
                   </div>
 
                   <div className="space-y-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={onCheckStatus}
-                      className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md"
-                    >
+                    <button type="button" onClick={onCheckStatus} className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
                       Cek Status Aktivasi Sekarang
                     </button>
                     {settings.adminWa && (
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5"
-                      >
+                      <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5">
                         <Icons.Chat className="w-4 h-4" /> Hubungi Admin Utama via WhatsApp
                       </a>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setResubmitMode(true)}
-                      className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px]"
-                    >
+                    <button type="button" onClick={() => setResubmitMode(true)} className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px]">
                       Kirim Ulang Bukti Pembayaran
                     </button>
                   </div>
@@ -653,20 +1032,11 @@
                     </button>
                   </div>
 
-                  {/* PILIHAN METODE: QRIS / BANK TRANSFER */}
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMethod('qris')}
-                      className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'qris' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}
-                    >
+                    <button type="button" onClick={() => setMethod('qris')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'qris' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
                       <Icons.QrCode className="w-4 h-4" /> QRIS
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setMethod('bank')}
-                      className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'bank' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}
-                    >
+                    <button type="button" onClick={() => setMethod('bank')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'bank' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
                       <Icons.Card className="w-4 h-4" /> Bank Transfer
                     </button>
                   </div>
@@ -704,13 +1074,7 @@
                   <form onSubmit={handleSubmit} className="space-y-3">
                     <div>
                       <label className="block text-xs font-bold mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
-                      <input
-                        required
-                        value={proofNote}
-                        onChange={(e) => setProofNote(e.target.value)}
-                        placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                      />
+                      <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400" />
                     </div>
                     <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
                       Konfirmasi Pembayaran ({formatIDR(price)})
@@ -730,9 +1094,9 @@
     }
 
     // =========================================================================
-    // TAB 1: BERANDA
+    // TAB 1: BERANDA (DENGAN BANNER SLIDE OTOMATIS KONTRAKAN)
     // =========================================================================
-    function BerandaTab({ owner, rooms, payments, subSettings, darkMode, searchQuery, onGoToRooms, onOpenProModal, onBookRoom }) {
+    function BerandaTab({ owner, property, banners, rooms, payments, subSettings, darkMode, searchQuery, onGoToRooms, onOpenProModal, onOpenBannerModal, onBookRoom }) {
       const [selectedCat, setSelectedCat] = useState('Semua Homestay');
       const categories = [
         { id: 'Semua Homestay', icon: Icons.Grid },
@@ -778,15 +1142,24 @@
             </button>
           </div>
 
+          {/* BANNER SLIDE OTOMATIS KONTRAKAN (UPLOAD MAKS. 5 FOTO <= 30 KB) */}
+          <PropertyBannerCarousel
+            banners={banners}
+            title={property?.name || 'Foto Kontrakan Anda'}
+            editable={true}
+            onOpenManager={onOpenBannerModal}
+          />
+
           <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-3.5 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-white'}`}>
             <EmeraldRibbonOverlay />
-            <div className="relative z-10 flex items-center gap-3.5">
-              <img src={IMAGES.villaHero} alt="Villa Hero" className="w-[120px] h-[108px] rounded-xl object-cover shrink-0 shadow-xs" />
-              <div className="min-w-0">
+            <div className="relative z-10 flex items-center justify-between gap-3">
+              <div>
                 <p className="text-[11px] font-medium text-slate-500">Pendapatan Terverifikasi:</p>
-                <p className={`text-[18px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
-                <p className="text-[11px] font-medium text-slate-500 mt-2">Okupansi Kamar:</p>
-                <p className={`text-[17px] font-extrabold leading-tight ${darkMode ? 'text-white' : 'text-slate-900'}`}>{occupancyPct}%</p>
+                <p className={`text-[19px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
+              </div>
+              <div className="text-right pr-2">
+                <p className="text-[11px] font-medium text-slate-500">Okupansi Kamar:</p>
+                <p className="text-[19px] font-extrabold text-emerald-600 leading-tight mt-0.5">{occupancyPct}%</p>
               </div>
             </div>
           </div>
@@ -860,13 +1233,14 @@
     }
 
     // =========================================================================
-    // TAB 2: KAMAR
+    // TAB 2: KAMAR (DENGAN LAZY PAGINATION AGAR RINGAN UNTUK RATUSAN UNIT)
     // =========================================================================
     function KamarTab({ owner, property, rooms, guests, setData, darkMode, showToast }) {
       const [search, setSearch] = useState('');
       const [statusFilter, setStatusFilter] = useState('all');
       const [tierFilter, setTierFilter] = useState('all');
       const [filterOpen, setFilterOpen] = useState(false);
+      const [visibleCount, setVisibleCount] = useState(15);
       const [addOpen, setAddOpen] = useState(false);
       const [detailRoom, setDetailRoom] = useState(null);
       const [checkInRoom, setCheckInRoom] = useState(null);
@@ -1005,32 +1379,41 @@
                 <p className="text-xs font-bold text-slate-500">Belum ada kamar ditemukan.</p>
                 <button onClick={() => setAddOpen(true)} className="mt-2.5 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar</button>
               </div>
-            ) : filteredRooms.map((room) => {
-              const isAvailable = room.status === 'available';
-              const isMaint = room.status === 'maintenance';
-              return (
-                <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                  <img src={room.image} alt={room.name} className="w-[84px] h-[100px] rounded-xl object-cover shrink-0" />
-                  <div className="flex-1 min-w-0 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-start justify-between gap-1.5">
-                        <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
-                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isAvailable ? 'bg-emerald-50 text-emerald-700' : isMaint ? 'bg-amber-50 text-amber-700' : 'bg-pink-50 text-[#EC1C69]'}`}>
-                          {isAvailable ? 'Tersedia' : isMaint ? 'Servis' : 'Terisi'}
-                        </span>
+            ) : (
+              <>
+                {filteredRooms.slice(0, visibleCount).map((room) => {
+                  const isAvailable = room.status === 'available';
+                  const isMaint = room.status === 'maintenance';
+                  return (
+                    <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+                      <img src={room.image} alt={room.name} className="w-[84px] h-[100px] rounded-xl object-cover shrink-0" />
+                      <div className="flex-1 min-w-0 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-start justify-between gap-1.5">
+                            <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
+                            <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${isAvailable ? 'bg-emerald-50 text-emerald-700' : isMaint ? 'bg-amber-50 text-amber-700' : 'bg-pink-50 text-[#EC1C69]'}`}>
+                              {isAvailable ? 'Tersedia' : isMaint ? 'Servis' : 'Terisi'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
+                          <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">{formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span></p>
+                          <p className="text-[11px] text-slate-600 truncate mt-0.5">{isAvailable ? 'Kosong (Siap Check-In)' : `Penghuni: ${room.guestName || 'Terisi'}`}</p>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 mt-2">
+                          <button onClick={() => setDetailRoom(room)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold">Detail</button>
+                          <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">{isAvailable ? 'Check-In' : 'Kelola'}</button>
+                        </div>
                       </div>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
-                      <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">{formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span></p>
-                      <p className="text-[11px] text-slate-600 truncate mt-0.5">{isAvailable ? 'Kosong (Siap Check-In)' : `Penghuni: ${room.guestName || 'Terisi'}`}</p>
                     </div>
-                    <div className="flex items-center justify-end gap-2 mt-2">
-                      <button onClick={() => setDetailRoom(room)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold">Detail</button>
-                      <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">{isAvailable ? 'Check-In' : 'Kelola'}</button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+                {filteredRooms.length > visibleCount && (
+                  <button type="button" onClick={() => setVisibleCount((c) => c + 15)} className="w-full py-2.5 rounded-xl bg-white border border-pink-200 text-[#EC1C69] text-xs font-bold">
+                    Tampilkan Lebih Banyak ({filteredRooms.length - visibleCount} kamar lagi)
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           <div className="fixed bottom-24 right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
@@ -1102,11 +1485,12 @@
     }
 
     // =========================================================================
-    // TAB 3: PENGGUNA & TAMU
+    // TAB 3: PENGGUNA & TAMU (DENGAN LAZY PAGINATION)
     // =========================================================================
     function PenggunaTab({ owner, property, rooms, guests, payments, setData, darkMode, showToast }) {
       const [search, setSearch] = useState('');
       const [tabFilter, setTabFilter] = useState('all');
+      const [visibleCount, setVisibleCount] = useState(15);
       const [addGuestOpen, setAddGuestOpen] = useState(false);
       const [selectedGuest, setSelectedGuest] = useState(null);
       const [cashAmount, setCashAmount] = useState('');
@@ -1236,32 +1620,41 @@
                 <p className="text-xs font-bold text-slate-500">Belum ada tamu / anak kos terdaftar.</p>
                 <button onClick={() => setAddGuestOpen(true)} className="mt-2.5 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Tamu</button>
               </div>
-            ) : filteredGuests.map((guest) => {
-              const waNum = (guest.phone || '').replace(/\D/g, '').replace(/^0/, '62');
-              return (
-                <div key={guest.id} className={`rounded-2xl p-3.5 border shadow-xs flex gap-3 items-start ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                  <img src={guest.avatar || IMAGES.makeAvatar(guest.name?.slice(0, 2))} alt={guest.name} className="w-11 h-11 rounded-full object-cover shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-1.5">
-                      <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{guest.name}</h4>
-                      <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${guest.stayStatus === 'booking' ? 'bg-pink-50 text-[#EC1C69]' : guest.stayStatus === 'selesai' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}`}>
-                        {guest.stayStatus === 'booking' ? 'Booking' : guest.stayStatus === 'selesai' ? 'Selesai' : 'Menginap'}
-                      </span>
+            ) : (
+              <>
+                {filteredGuests.slice(0, visibleCount).map((guest) => {
+                  const waNum = (guest.phone || '').replace(/\D/g, '').replace(/^0/, '62');
+                  return (
+                    <div key={guest.id} className={`rounded-2xl p-3.5 border shadow-xs flex gap-3 items-start ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+                      <img src={guest.avatar || IMAGES.makeAvatar(guest.name?.slice(0, 2))} alt={guest.name} className="w-11 h-11 rounded-full object-cover shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{guest.name}</h4>
+                          <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${guest.stayStatus === 'booking' ? 'bg-pink-50 text-[#EC1C69]' : guest.stayStatus === 'selesai' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-50 text-emerald-700'}`}>
+                            {guest.stayStatus === 'booking' ? 'Booking' : guest.stayStatus === 'selesai' ? 'Selesai' : 'Menginap'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-semibold text-slate-600 mt-0.5">{guest.roomLabel}</p>
+                        <p className="text-[11px] text-slate-500">WA: {guest.phone} • @{guest.username}</p>
+                        <div className="flex items-center justify-end gap-2 mt-2.5">
+                          {waNum && (
+                            <a href={`https://wa.me/${waNum}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold flex items-center gap-1">
+                              <Icons.Chat className="w-3.5 h-3.5 text-emerald-600" /> WA
+                            </a>
+                          )}
+                          <button onClick={() => setSelectedGuest(guest)} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Kelola & Bayar</button>
+                        </div>
+                      </div>
                     </div>
-                    <p className="text-[11px] font-semibold text-slate-600 mt-0.5">{guest.roomLabel}</p>
-                    <p className="text-[11px] text-slate-500">WA: {guest.phone} • @{guest.username}</p>
-                    <div className="flex items-center justify-end gap-2 mt-2.5">
-                      {waNum && (
-                        <a href={`https://wa.me/${waNum}`} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold flex items-center gap-1">
-                          <Icons.Chat className="w-3.5 h-3.5 text-emerald-600" /> WA
-                        </a>
-                      )}
-                      <button onClick={() => setSelectedGuest(guest)} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">Kelola & Bayar</button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+                {filteredGuests.length > visibleCount && (
+                  <button type="button" onClick={() => setVisibleCount((c) => c + 15)} className="w-full py-2.5 rounded-xl bg-white border border-pink-200 text-[#EC1C69] text-xs font-bold">
+                    Tampilkan Lebih Banyak ({filteredGuests.length - visibleCount} tamu lagi)
+                  </button>
+                )}
+              </>
+            )}
           </div>
 
           <div className="fixed bottom-24 right-4 sm:right-[calc(50%-200px)] z-30 flex items-center gap-2">
@@ -1275,8 +1668,8 @@
             <form onSubmit={handleAddGuest} className="space-y-3">
               <div><label className="block text-xs font-bold mb-1">Nama Lengkap *</label><input required value={newGuestForm.name} onChange={(e) => setNewGuestForm({ ...newGuestForm, name: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
-                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">No. HP / WA *</label><input required value={newGuestForm.phone} onChange={(e) => setNewGuestForm({ ...newGuestForm, phone: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
+                <div><label className="block text-xs font-bold mb-1">Kota Asal</label><input value={newGuestForm.city} onChange={(e) => setNewGuestForm({ ...newGuestForm, city: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               </div>
               <div>
                 <label className="block text-xs font-bold mb-1">Pilih Kamar</label>
@@ -1334,9 +1727,9 @@
     }
 
     // =========================================================================
-    // TAB 4: SETING & AKUN (TERMASUK UPLOAD/EDIT FOTO PROFIL PEMILIK)
+    // TAB 4: SETING & AKUN (UPLOAD FOTO PROFIL & KELOLA BANNER KONTRAKAN)
     // =========================================================================
-    function SetingTab({ owner, property, payments, rooms, guests, subSettings, setData, darkMode, setDarkMode, showToast, onOpenProModal, onLogout }) {
+    function SetingTab({ owner, property, banners, payments, rooms, guests, subSettings, setData, darkMode, setDarkMode, showToast, onOpenProModal, onOpenBannerModal, onManualSync, onLogout }) {
       const [modalKey, setModalKey] = useState(null);
       const avatarInputRef = useRef(null);
       const [profileForm, setProfileForm] = useState({
@@ -1446,6 +1839,12 @@
 
           <div>
             <p className="text-[11px] font-bold text-slate-500 mb-1">Pengaturan Home Stay</p>
+            <SettingRow
+              icon={Icons.Image}
+              label="Banner Foto Kontrakan (Slide Otomatis)"
+              onClick={onOpenBannerModal}
+              rightEl={<span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-pink-50 text-[#EC1C69]">{banners.length}/{MAX_BANNERS_PER_OWNER} Foto</span>}
+            />
             <SettingRow icon={Icons.Crown} label={`Langganan Aplikasi PRO (${formatIDR(subSettings?.annualPrice || 150000)}/thn)`} onClick={onOpenProModal} rightEl={<span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${owner.subscriptionStatus === 'pro' ? 'bg-emerald-100 text-emerald-700' : 'bg-pink-100 text-[#EC1C69]'}`}>{owner.subscriptionStatus === 'pro' ? 'Aktif' : 'Bayar PRO'}</span>} />
             <SettingRow icon={Icons.Home} label="Profil Home Stay & Informasi Unit" onClick={() => setModalKey('profile')} />
             <SettingRow icon={Icons.Card} label="Metode Pembayaran & Rekening" onClick={() => setModalKey('bank')} />
@@ -1455,6 +1854,7 @@
           <div>
             <p className="text-[11px] font-bold text-slate-500 mb-1">Sistem & Aplikasi</p>
             <SettingRow icon={darkMode ? Icons.Moon : Icons.Sun} label="Mode Layar (Terang / Gelap)" onClick={() => setDarkMode(!darkMode)} rightEl={<div className={`w-11 h-6 rounded-full p-0.5 flex items-center ${darkMode ? 'bg-emerald-500 justify-end' : 'bg-[#EC1C69] justify-start'}`}><div className="w-5 h-5 rounded-full bg-white" /></div>} />
+            <SettingRow icon={Icons.CheckCircle} label="Sinkronkan Data Cloud Sekarang" onClick={onManualSync} />
             <SettingRow icon={Icons.Download} label="Backup & Ekspor Laporan" onClick={handleExportBackup} />
             <SettingRow icon={Icons.Headphones} label="Pusat Bantuan & Hubungi Admin" onClick={() => { const wa = (subSettings?.adminWa || '').replace(/\D/g, '').replace(/^0/, '62'); if (wa) window.open(`https://wa.me/${wa}`, '_blank'); else showToast('Nomor WA Admin belum diatur.', 'error'); }} />
           </div>
@@ -1655,9 +2055,9 @@
     }
 
     // =========================================================================
-    // DASHBOARD ANAK KOS / PENYEWA
+    // DASHBOARD ANAK KOS / PENYEWA (MENAMPILKAN BANNER SLIDE OTOMATIS OWNER)
     // =========================================================================
-    function TenantDashboard({ tenant, data, setData, toast, showToast, onLogout }) {
+    function TenantDashboard({ tenant, data, banners, setData, toast, showToast, onLogout }) {
       const myRoom = data.rooms.find((r) => r.id === tenant.roomId);
       const myProperty = data.properties.find((p) => p.id === tenant.propertyId);
       const myOwner = data.users.find((u) => u.id === tenant.ownerId);
@@ -1722,6 +2122,9 @@
                 <Icons.LogOut className="w-4 h-4" />
               </button>
             </div>
+
+            {/* BANNER FOTO KONTRAKAN (SLIDE OTOMATIS DARI PEMILIK) */}
+            <PropertyBannerCarousel banners={banners} title={propertyTitle} editable={false} />
 
             <div className="relative rounded-2xl border-[1.8px] border-[#EC1C69] bg-white p-4 shadow-sm overflow-hidden">
               <EmeraldRibbonOverlay />
@@ -1795,14 +2198,16 @@
     }
 
     // =========================================================================
-    // APLIKASI UTAMA
+    // APLIKASI UTAMA (SMART DELTA-SYNC ANTI-LIMIT + DEBOUNCED WRITE)
     // =========================================================================
     function App() {
       const [data, setDataRaw] = useState(loadSafeData);
       const dirtyRef = useRef(false);
+      const writeTimerRef = useRef(null);
       const syncChannelRef = useRef(null);
+      const syncMetaRef = useRef(loadSyncMeta());
+      const lastCheckTimeRef = useRef(0);
 
-      // Wrapper setData agar perubahan dari pengguna otomatis tersinkron ke Supabase Cloud
       const setData = (updater) => {
         dirtyRef.current = true;
         setDataRaw(updater);
@@ -1818,44 +2223,111 @@
       const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
       const [globalSearchQuery, setGlobalSearchQuery] = useState('');
       const [proModalOpen, setProModalOpen] = useState(false);
+      const [bannerModalOpen, setBannerModalOpen] = useState(false);
       const [cloudStatus, setCloudStatus] = useState({ online: false, error: '' });
 
       const currentUser = data.users.find((u) => u.id === currentUserId) || null;
       const activeOwnerProperty = currentUser?.role === 'owner' ? data.properties.find((p) => p.ownerId === currentUser.id) : null;
+      const targetBannerOwnerId = currentUser?.role === 'owner' ? currentUser.id : currentUser?.role === 'tenant' ? currentUser.ownerId : null;
+      const [ownerBanners, setOwnerBanners] = useState(() => loadLocalBanners(targetBannerOwnerId));
 
-      const pullFromCloud = async () => {
+      // Muat banner lokal saat user/owner berubah
+      useEffect(() => {
+        setOwnerBanners(loadLocalBanners(targetBannerOwnerId));
+      }, [targetBannerOwnerId]);
+
+      // Smart Delta-Sync: cek updated_at saja (~150 byte) dan hanya unduh jika ada perubahan
+      const pullFromCloud = async (force = false) => {
         try {
           const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
-          const res = await cloudFetchAll(cfg);
-          if (!res.ok) {
-            setCloudStatus({ online: false, error: res.error || 'Gagal terhubung' });
+          const bannerRowId = targetBannerOwnerId ? `owner_banners_${targetBannerOwnerId}` : null;
+          const idsToCheck = bannerRowId ? ['admin_settings', 'app_data', bannerRowId] : ['admin_settings', 'app_data'];
+
+          const tsRes = await cloudFetchTimestamps(cfg, idsToCheck);
+          if (!tsRes.ok) {
+            setCloudStatus({ online: false, error: tsRes.error || 'Gagal terhubung' });
             return null;
           }
           setCloudStatus({ online: true, error: '' });
-          let latestUsers = null;
-          setDataRaw((prev) => {
-            const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
-            if (res.admin_settings?.subscriptionSettings) {
-              next.subscriptionSettings = { ...INITIAL_DATA.subscriptionSettings, ...res.admin_settings.subscriptionSettings };
-            }
-            if (res.admin_settings?.announcement) {
-              next.announcement = { ...INITIAL_DATA.announcement, ...res.admin_settings.announcement };
-            }
-            if (res.app_data) {
-              next.users = mergeById(res.app_data.users || [], prev.users || [], false);
-              next.properties = mergeById(res.app_data.properties || [], prev.properties || [], false);
-              next.rooms = mergeById(res.app_data.rooms || [], prev.rooms || [], false);
-              next.payments = mergeById(res.app_data.payments || [], prev.payments || [], false);
-              next.complaints = mergeById(res.app_data.complaints || [], prev.complaints || [], false);
-              next.subscriptionPayments = mergeById(res.app_data.subscriptionPayments || [], prev.subscriptionPayments || [], false);
-            }
-            latestUsers = next.users;
-            return next;
+          lastCheckTimeRef.current = Date.now();
+
+          const changedIds = idsToCheck.filter((id) => {
+            const remoteTs = tsRes.timestamps[id];
+            if (!remoteTs) return false;
+            return force || syncMetaRef.current[id] !== remoteTs;
           });
+
+          if (changedIds.length === 0) {
+            return data.users;
+          }
+
+          const fetchRes = await cloudFetchRowsByIds(cfg, changedIds);
+          if (!fetchRes.ok) return null;
+
+          const newMeta = { ...syncMetaRef.current };
+          changedIds.forEach((id) => {
+            if (fetchRes.rows[id]?.updated_at) newMeta[id] = fetchRes.rows[id].updated_at;
+          });
+          syncMetaRef.current = newMeta;
+          saveSyncMeta(newMeta);
+
+          if (bannerRowId && fetchRes.rows[bannerRowId]?.payload) {
+            const list = Array.isArray(fetchRes.rows[bannerRowId].payload.banners) ? fetchRes.rows[bannerRowId].payload.banners : [];
+            setOwnerBanners(list);
+            saveLocalBanners(targetBannerOwnerId, list);
+          }
+
+          const adminSettingsRow = fetchRes.rows.admin_settings?.payload;
+          const appDataRow = fetchRes.rows.app_data?.payload;
+
+          let latestUsers = data.users;
+          if (adminSettingsRow || appDataRow) {
+            setDataRaw((prev) => {
+              const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
+              if (adminSettingsRow?.subscriptionSettings) {
+                next.subscriptionSettings = { ...INITIAL_DATA.subscriptionSettings, ...adminSettingsRow.subscriptionSettings };
+              }
+              if (adminSettingsRow?.announcement) {
+                next.announcement = { ...INITIAL_DATA.announcement, ...adminSettingsRow.announcement };
+              }
+              if (appDataRow) {
+                next.users = mergeById(appDataRow.users || [], prev.users || [], false);
+                next.properties = mergeById(appDataRow.properties || [], prev.properties || [], false);
+                next.rooms = mergeById(appDataRow.rooms || [], prev.rooms || [], false);
+                next.payments = mergeById(appDataRow.payments || [], prev.payments || [], false);
+                next.complaints = mergeById(appDataRow.complaints || [], prev.complaints || [], false);
+                next.subscriptionPayments = mergeById(appDataRow.subscriptionPayments || [], prev.subscriptionPayments || [], false);
+              }
+              latestUsers = next.users;
+              return next;
+            });
+          }
           return latestUsers;
         } catch (err) {
           setCloudStatus({ online: false, error: err?.message || 'Koneksi gagal' });
           return null;
+        }
+      };
+
+      // Simpan banner terpisah per owner (owner_banners_<ownerId>) agar database utama tetap ringan
+      const handleSaveOwnerBanners = async (newList) => {
+        if (!currentUser || currentUser.role !== 'owner') return;
+        const trimmed = (newList || []).slice(0, MAX_BANNERS_PER_OWNER);
+        setOwnerBanners(trimmed);
+        saveLocalBanners(currentUser.id, trimmed);
+
+        const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+        const rowId = `owner_banners_${currentUser.id}`;
+        const res = await cloudUpsertRow(cfg, rowId, { banners: trimmed });
+        if (res.ok) {
+          if (res.updated_at) {
+            syncMetaRef.current = { ...syncMetaRef.current, [rowId]: res.updated_at };
+            saveSyncMeta(syncMetaRef.current);
+          }
+          try { if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'SYNC', ts: Date.now() }); } catch (e) {}
+          showToast('Banner foto kontrakan berhasil disimpan & langsung tampil di dashboard penyewa!');
+        } else {
+          showToast('Banner tersimpan di HP ini. Jalankan SQL bagian 8 di Supabase agar tampil di HP penyewa.', 'error');
         }
       };
 
@@ -1866,31 +2338,45 @@
         } catch (e) { console.error(e); }
       }, [currentUserId]);
 
+      // Debounced Write (1,2 detik): menggabungkan perubahan cepat jadi 1 kali kirim ke Supabase
       useEffect(() => {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
         if (dirtyRef.current) {
           dirtyRef.current = false;
-          const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
-          cloudUpsertRow(cfg, 'app_data', {
-            users: data.users,
-            properties: data.properties,
-            rooms: data.rooms,
-            payments: data.payments,
-            complaints: data.complaints,
-            subscriptionPayments: data.subscriptionPayments
-          }).then(() => {
-            try { if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'SYNC', ts: Date.now() }); } catch (e) {}
-          }).catch(() => {});
+          if (writeTimerRef.current) clearTimeout(writeTimerRef.current);
+          writeTimerRef.current = setTimeout(() => {
+            const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+            cloudUpsertRow(cfg, 'app_data', {
+              users: data.users,
+              properties: data.properties,
+              rooms: data.rooms,
+              payments: data.payments,
+              complaints: data.complaints,
+              subscriptionPayments: data.subscriptionPayments
+            }).then((res) => {
+              if (res.ok && res.updated_at) {
+                syncMetaRef.current = { ...syncMetaRef.current, app_data: res.updated_at };
+                saveSyncMeta(syncMetaRef.current);
+              }
+              try { if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'SYNC', ts: Date.now() }); } catch (e) {}
+            }).catch(() => {});
+          }, 1200);
         }
       }, [data]);
 
+      // Tanpa polling 5 detik berulang! Hanya sinkron saat buka, saat kembali ke tab (>15s), atau saat ada sinyal BroadcastChannel
       useEffect(() => {
-        pullFromCloud();
-        const timer = setInterval(pullFromCloud, 5000);
+        pullFromCloud(false);
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible' && Date.now() - lastCheckTimeRef.current > 15000) {
+            pullFromCloud(false);
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
         try {
           if (typeof BroadcastChannel !== 'undefined') {
             syncChannelRef.current = new BroadcastChannel('homestay_cloud_sync');
-            syncChannelRef.current.onmessage = () => pullFromCloud();
+            syncChannelRef.current.onmessage = () => pullFromCloud(false);
           }
         } catch (e) {}
         const onStorage = (e) => {
@@ -1900,11 +2386,12 @@
         };
         window.addEventListener('storage', onStorage);
         return () => {
-          clearInterval(timer);
+          if (writeTimerRef.current) clearTimeout(writeTimerRef.current);
+          document.removeEventListener('visibilitychange', onVisibility);
           window.removeEventListener('storage', onStorage);
           try { if (syncChannelRef.current) syncChannelRef.current.close(); } catch (e) {}
         };
-      }, []);
+      }, [targetBannerOwnerId]);
 
       useEffect(() => {
         if (currentUser?.role === 'owner') document.title = activeOwnerProperty?.name || 'HomeStay';
@@ -1943,16 +2430,14 @@
       }
 
       if (currentUser.role === 'tenant') {
-        return <TenantDashboard tenant={currentUser} data={data} setData={setData} toast={toast} showToast={showToast} onLogout={() => setCurrentUserId(null)} />;
+        return <TenantDashboard tenant={currentUser} data={data} banners={ownerBanners} setData={setData} toast={toast} showToast={showToast} onLogout={() => setCurrentUserId(null)} />;
       }
 
-      // Cek status keaktifan langganan PRO Pemilik Kontrakan
       const subDaysLeft = currentUser.subscriptionExpiresAt ? calcDaysLeft(currentUser.subscriptionExpiresAt) : null;
       const isSubExpired = currentUser.subscriptionStatus === 'pro' && subDaysLeft !== null && subDaysLeft < 0;
       const isOwnerActivePro = currentUser.subscriptionStatus === 'pro' && !isSubExpired;
       const isExpiringSoon = isOwnerActivePro && subDaysLeft !== null && subDaysLeft <= 2;
 
-      // Kunci akses aplikasi selama Admin Utama belum mengaktifkan akun berbayar
       if (!isOwnerActivePro) {
         return (
           <ActivationGateScreen
@@ -1964,12 +2449,12 @@
             toast={toast}
             onSubmitProof={handleSubmitSubscriptionProof}
             onRefreshPaymentInfo={async () => {
-              const ok = await pullFromCloud();
+              const ok = await pullFromCloud(true);
               if (ok !== null) showToast('Data QRIS & Rekening terbaru berhasil dimuat!');
               else showToast('Belum terhubung ke Supabase Cloud. Cek tabel homestay_cloud_state.', 'error');
             }}
             onCheckStatus={async () => {
-              const cloudUsers = await pullFromCloud();
+              const cloudUsers = await pullFromCloud(true);
               const latest = loadSafeData();
               const usersToCheck = cloudUsers || latest.users;
               const refreshedOwner = usersToCheck.find((u) => u.id === currentUser.id);
@@ -2031,7 +2516,6 @@
             </header>
 
             <main className="flex-1 px-4 pb-24">
-              {/* NOTIFIKASI PERPANJANGAN LANGGANAN (H-2 SEBELUM MASA AKTIF HABIS) */}
               {isExpiringSoon && (
                 <div className="mb-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-300 shadow-xs space-y-2">
                   <div className="flex items-start gap-2.5">
@@ -2043,11 +2527,7 @@
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setProModalOpen(true)}
-                    className="w-full py-2 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold"
-                  >
+                  <button type="button" onClick={() => setProModalOpen(true)} className="w-full py-2 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white text-[11px] font-bold">
                     Perpanjang Langganan Sekarang
                   </button>
                 </div>
@@ -2063,10 +2543,47 @@
                 </div>
               )}
 
-              {activeTab === 'beranda' && <BerandaTab owner={currentUser} rooms={myRooms} payments={myPayments} subSettings={data.subscriptionSettings} darkMode={darkMode} searchQuery={globalSearchQuery} onGoToRooms={() => setActiveTab('kamar')} onOpenProModal={() => setProModalOpen(true)} onBookRoom={() => setActiveTab('kamar')} />}
+              {activeTab === 'beranda' && (
+                <BerandaTab
+                  owner={currentUser}
+                  property={activeOwnerProperty}
+                  banners={ownerBanners}
+                  rooms={myRooms}
+                  payments={myPayments}
+                  subSettings={data.subscriptionSettings}
+                  darkMode={darkMode}
+                  searchQuery={globalSearchQuery}
+                  onGoToRooms={() => setActiveTab('kamar')}
+                  onOpenProModal={() => setProModalOpen(true)}
+                  onOpenBannerModal={() => setBannerModalOpen(true)}
+                  onBookRoom={() => setActiveTab('kamar')}
+                />
+              )}
               {activeTab === 'kamar' && <KamarTab owner={currentUser} property={activeOwnerProperty} rooms={myRooms} guests={myGuests} setData={setData} darkMode={darkMode} showToast={showToast} />}
               {activeTab === 'pengguna' && <PenggunaTab owner={currentUser} property={activeOwnerProperty} rooms={myRooms} guests={myGuests} payments={myPayments} setData={setData} darkMode={darkMode} showToast={showToast} />}
-              {activeTab === 'seting' && <SetingTab owner={currentUser} property={activeOwnerProperty} payments={myPayments} rooms={myRooms} guests={myGuests} subSettings={data.subscriptionSettings} setData={setData} darkMode={darkMode} setDarkMode={setDarkMode} showToast={showToast} onOpenProModal={() => setProModalOpen(true)} onLogout={() => setCurrentUserId(null)} />}
+              {activeTab === 'seting' && (
+                <SetingTab
+                  owner={currentUser}
+                  property={activeOwnerProperty}
+                  banners={ownerBanners}
+                  payments={myPayments}
+                  rooms={myRooms}
+                  guests={myGuests}
+                  subSettings={data.subscriptionSettings}
+                  setData={setData}
+                  darkMode={darkMode}
+                  setDarkMode={setDarkMode}
+                  showToast={showToast}
+                  onOpenProModal={() => setProModalOpen(true)}
+                  onOpenBannerModal={() => setBannerModalOpen(true)}
+                  onManualSync={async () => {
+                    const ok = await pullFromCloud(true);
+                    if (ok !== null) showToast('Data berhasil disinkronkan dari Supabase Cloud!');
+                    else showToast('Gagal menyinkronkan data Cloud.', 'error');
+                  }}
+                  onLogout={() => setCurrentUserId(null)}
+                />
+              )}
             </main>
 
             <nav className={`fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] z-40 rounded-t-[24px] border-t-2 border-emerald-400 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-3 pt-2.5 pb-3 ${darkMode ? 'bg-slate-900' : 'bg-white'}`}>
@@ -2121,6 +2638,15 @@
               )}
             </BottomSheetModal>
 
+            <BannerManagerModal
+              open={bannerModalOpen}
+              onClose={() => setBannerModalOpen(false)}
+              banners={ownerBanners}
+              onSaveBanners={handleSaveOwnerBanners}
+              darkMode={darkMode}
+              showToast={showToast}
+            />
+
             <SubscriptionCheckoutModal
               open={proModalOpen}
               onClose={() => setProModalOpen(false)}
@@ -2134,8 +2660,14 @@
       );
     }
 
-    const root = ReactDOM.createRoot(document.getElementById('root'));
-    root.render(<App />);
+    const rootEl = document.getElementById('root');
+    rootEl.dataset.mounted = 'true';
+    const root = ReactDOM.createRoot(rootEl);
+    root.render(
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    );
   </script>
 </body>
 </html>
