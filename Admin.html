@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel • StayComfort</title>
+  <title>Admin Panel • HomeStay</title>
   <!-- Font Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -97,6 +97,13 @@
       if (!dateStr) return '-';
       const d = new Date(dateStr);
       return isNaN(d.getTime()) ? dateStr : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+    };
+
+    const calcDaysLeft = (endDate) => {
+      if (!endDate) return null;
+      const end = new Date(endDate);
+      if (isNaN(end.getTime())) return null;
+      return Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
     };
 
     const compressImageFile = (file, maxWidth = 520, quality = 0.78) =>
@@ -250,7 +257,7 @@
         const found = data.users.find((u) => u.role === 'super_admin' && ((u.username || '').toLowerCase() === idKey || (u.name || '').toLowerCase() === idKey) && (u.password || 'admin123') === loginForm.password);
         if (!found) { showToast('Kredensial Admin Utama tidak valid.', 'error'); return; }
         setAdminUser(found);
-        showToast(`Selamat datang di Admin Panel StayComfort, ${found.name}.`);
+        showToast(`Selamat datang di Admin Panel HomeStay, ${found.name}.`);
       };
 
       const handleUploadQris = async (e) => {
@@ -325,7 +332,7 @@
                 <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#EC1C69] to-emerald-500 flex items-center justify-center text-white shadow-lg mb-3">
                   <Icons.Shield className="w-7 h-7" />
                 </div>
-                <h1 className="text-xl font-extrabold text-slate-900">Admin Panel • StayComfort</h1>
+                <h1 className="text-xl font-extrabold text-slate-900">Admin Panel • HomeStay</h1>
                 <p className="text-xs font-semibold text-slate-500 mt-1">Portal Pembuat Aplikasi & Manajemen Langganan PRO</p>
               </div>
               <form onSubmit={handleAdminLogin} className="space-y-4">
@@ -356,6 +363,11 @@
       const verifiedSubRevenue = subPayments.filter((p) => p.status === 'verified').reduce((s, p) => s + Number(p.amount || 0), 0);
       const proOwnersCount = owners.filter((o) => o.subscriptionStatus === 'pro').length;
 
+      // Deteksi pemilik kontrakan yang masa aktifnya tinggal <= 2 hari (atau sudah habis)
+      const expiringOwners = owners
+        .map((o) => ({ ...o, daysLeft: o.subscriptionStatus === 'pro' ? calcDaysLeft(o.subscriptionExpiresAt) : null }))
+        .filter((o) => o.daysLeft !== null && o.daysLeft <= 2);
+
       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
       const now = new Date();
       const chartData = Array.from({ length: 6 }, (_, idx) => {
@@ -367,7 +379,7 @@
       const tabs = [
         { id: 'overview', label: 'Ringkasan' },
         { id: 'verify', label: 'Verifikasi Transfer', badge: pendingSubCount },
-        { id: 'owners', label: 'Pemilik & Aktivasi PRO' },
+        { id: 'owners', label: 'Pemilik & Aktivasi PRO', badge: expiringOwners.length },
         { id: 'announcement', label: 'Popup & Pengumuman' },
         { id: 'properties', label: 'Data Kontrakan' },
         { id: 'qris', label: 'QRIS & Rekening Bank' },
@@ -388,7 +400,7 @@
                     <Icons.Shield className="w-5 h-5" />
                   </div>
                   <div>
-                    <h1 className="text-[16px] sm:text-[17px] font-extrabold text-slate-900 leading-tight">Admin Panel • StayComfort</h1>
+                    <h1 className="text-[16px] sm:text-[17px] font-extrabold text-slate-900 leading-tight">Admin Panel • HomeStay</h1>
                     <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5 mt-0.5">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
                       {data.supabaseConfig?.connected ? 'Terhubung ke Supabase Cloud (Realtime)' : 'Terhubung ke Penyimpanan Realtime'}
@@ -418,6 +430,51 @@
           </header>
 
           <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-7">
+            {/* NOTIFIKASI MASA PERPANJANGAN LANGGANAN (H-2 SEBELUM HABIS) UNTUK ADMIN UTAMA */}
+            {expiringOwners.length > 0 && (
+              <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-300 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-amber-950">
+                      Notifikasi Masa Perpanjangan Langganan ({expiringOwners.length} Pemilik)
+                    </h3>
+                    <p className="text-xs text-amber-800">
+                      Pemilik kontrakan berikut akan habis masa aktifnya dalam 2 hari atau sudah kedaluwarsa:
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('owners')}
+                    className="self-start sm:self-auto px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0"
+                  >
+                    Kelola Semua Pemilik
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {expiringOwners.map((eo) => {
+                    const waClean = (eo.phone || '').replace(/\D/g, '').replace(/^0/, '62');
+                    const waReminder = `https://wa.me/${waClean}?text=${encodeURIComponent(
+                      `Halo ${eo.name}, kami dari Admin HomeStay mengingatkan bahwa masa aktif langganan aplikasi Anda ${eo.daysLeft < 0 ? 'sudah berakhir' : eo.daysLeft === 0 ? 'berakhir hari ini' : `akan berakhir dalam ${eo.daysLeft} hari lagi`} (${formatDateID(eo.subscriptionExpiresAt)}). Silakan lakukan perpanjangan agar layanan tetap aktif.`
+                    )}`;
+                    return (
+                      <div key={eo.id} className="p-3 rounded-xl bg-white border border-amber-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-slate-900 truncate">{eo.name} <span className="text-[#EC1C69]">(@{eo.username})</span></p>
+                          <p className="text-[11px] font-bold text-rose-600 mt-0.5">
+                            {eo.daysLeft < 0 ? 'Sudah Kedaluwarsa' : eo.daysLeft === 0 ? 'Berakhir Hari Ini' : `Sisa ${eo.daysLeft} Hari Lagi`} • {formatDateID(eo.subscriptionExpiresAt)}
+                          </p>
+                        </div>
+                        {waClean && (
+                          <a href={waReminder} target="_blank" rel="noreferrer" className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-bold">
+                            Ingatkan WA
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {activeTab === 'qris' && (
               <div>
                 <div className="mb-5">
@@ -540,17 +597,31 @@
                     <tbody className="divide-y divide-slate-100">
                       {filteredOwners.length === 0 ? (
                         <tr><td colSpan={5} className="py-10 text-center text-slate-400">Belum ada pemilik kontrakan mendaftar.</td></tr>
-                      ) : filteredOwners.map((owner) => (
+                      ) : filteredOwners.map((owner) => {
+                        const dLeft = owner.subscriptionStatus === 'pro' ? calcDaysLeft(owner.subscriptionExpiresAt) : null;
+                        return (
                         <tr key={owner.id}>
                           <td className="py-3 px-3"><p className="font-bold text-slate-900">{owner.name}</p><p className="text-[11px] text-[#EC1C69]">@{owner.username}</p></td>
                           <td className="py-3 px-3">{owner.phone}</td>
-                          <td className="py-3 px-3"><span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${owner.subscriptionStatus === 'pro' ? 'bg-emerald-100 text-emerald-700' : 'bg-pink-100 text-[#EC1C69]'}`}>{owner.subscriptionStatus === 'pro' ? 'PRO Aktif' : 'Belum PRO'}</span></td>
-                          <td className="py-3 px-3">{formatDateID(owner.subscriptionExpiresAt)}</td>
+                          <td className="py-3 px-3">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${owner.subscriptionStatus === 'pro' ? (dLeft !== null && dLeft < 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700') : owner.subscriptionStatus === 'pending' ? 'bg-amber-100 text-amber-700' : 'bg-pink-100 text-[#EC1C69]'}`}>
+                              {owner.subscriptionStatus === 'pro' ? (dLeft !== null && dLeft < 0 ? 'Kedaluwarsa' : 'PRO Aktif') : owner.subscriptionStatus === 'pending' ? 'Menunggu Konfirmasi' : 'Belum Aktif'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span>{formatDateID(owner.subscriptionExpiresAt)}</span>
+                            {dLeft !== null && dLeft <= 2 && (
+                              <span className="ml-1.5 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                                {dLeft < 0 ? 'Habis' : dLeft === 0 ? 'Hari ini' : `H-${dLeft}`}
+                              </span>
+                            )}
+                          </td>
                           <td className="py-3 px-3 text-right space-x-1.5">
                             <button onClick={() => toggleOwnerPro(owner)} className={`px-3 py-1.5 rounded-lg text-[11px] font-bold ${owner.subscriptionStatus === 'pro' ? 'bg-slate-100 text-slate-600' : 'bg-emerald-500 text-white'}`}>{owner.subscriptionStatus === 'pro' ? 'Cabut PRO' : 'Aktifkan PRO'}</button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
