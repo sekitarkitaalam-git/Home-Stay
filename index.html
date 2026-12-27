@@ -36,9 +36,58 @@
     const { useState, useEffect, useMemo, useRef } = React;
 
     // =========================================================================
-    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN admin.html)
+    // KONSTANTA PRODUKSI (SINKRON REAL-TIME DENGAN admin.html & SUPABASE)
     // =========================================================================
     const STORAGE_KEY = 'huniasri_prod_state_v1';
+    const DEFAULT_SUPABASE_CONFIG = {
+      url: 'https://xvknhixavhshsdeautqe.supabase.co',
+      anonKey: 'sb_publishable_Jq3inIuPXVYNwkWZUjjhnw_EUOFqIiU',
+      connected: true
+    };
+
+    const getSupabaseHeaders = (anonKey, extra = {}) => {
+      const headers = { apikey: anonKey, 'Content-Type': 'application/json', ...extra };
+      if (anonKey && anonKey.startsWith('eyJ')) headers.Authorization = `Bearer ${anonKey}`;
+      return headers;
+    };
+
+    const mergeById = (remoteArr = [], localArr = [], preferLocal = false) => {
+      const map = new Map();
+      const first = preferLocal ? remoteArr : localArr;
+      const second = preferLocal ? localArr : remoteArr;
+      first.forEach((item) => { if (item && item.id) map.set(item.id, item); });
+      second.forEach((item) => { if (item && item.id) map.set(item.id, item); });
+      return Array.from(map.values());
+    };
+
+    const cloudFetchAll = async (cfg) => {
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false };
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
+        headers: getSupabaseHeaders(cfg.anonKey)
+      });
+      if (!res.ok) return { ok: false, status: res.status };
+      const rows = await res.json();
+      const result = { ok: true, admin_settings: null, app_data: null };
+      if (Array.isArray(rows)) {
+        rows.forEach((r) => {
+          if (r.id === 'admin_settings') result.admin_settings = r.payload;
+          if (r.id === 'app_data') result.app_data = r.payload;
+        });
+      }
+      return result;
+    };
+
+    const cloudUpsertRow = async (cfg, id, payload) => {
+      if (!cfg?.url || !cfg?.anonKey) return false;
+      const cleanUrl = cfg.url.replace(/\/$/, '');
+      const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
+        method: 'POST',
+        headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify([{ id, payload, updated_at: new Date().toISOString() }])
+      });
+      return res.ok;
+    };
 
     const svgToUri = (svg) => `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 
@@ -146,7 +195,7 @@
       },
       subscriptionPayments: [],
       announcement: { enabled: false, title: '', message: '' },
-      supabaseConfig: { url: '', anonKey: '', connected: false }
+      supabaseConfig: DEFAULT_SUPABASE_CONFIG
     };
 
     const normalizeData = (parsed) => {
@@ -164,7 +213,12 @@
         subscriptionSettings: { ...INITIAL_DATA.subscriptionSettings, ...(parsed.subscriptionSettings || {}) },
         subscriptionPayments: Array.isArray(parsed.subscriptionPayments) ? parsed.subscriptionPayments : [],
         announcement: { ...INITIAL_DATA.announcement, ...(parsed.announcement || {}) },
-        supabaseConfig: { ...INITIAL_DATA.supabaseConfig, ...(parsed.supabaseConfig || {}) }
+        supabaseConfig: {
+          ...DEFAULT_SUPABASE_CONFIG,
+          ...(parsed.supabaseConfig || {}),
+          url: parsed.supabaseConfig?.url || DEFAULT_SUPABASE_CONFIG.url,
+          anonKey: parsed.supabaseConfig?.anonKey || DEFAULT_SUPABASE_CONFIG.anonKey
+        }
       };
     };
 
@@ -1728,7 +1782,16 @@
     // APLIKASI UTAMA
     // =========================================================================
     function App() {
-      const [data, setData] = useState(loadSafeData);
+      const [data, setDataRaw] = useState(loadSafeData);
+      const dirtyRef = useRef(false);
+      const syncChannelRef = useRef(null);
+
+      // Wrapper setData agar perubahan dari pengguna otomatis tersinkron ke Supabase Cloud
+      const setData = (updater) => {
+        dirtyRef.current = true;
+        setDataRaw(updater);
+      };
+
       const [currentUserId, setCurrentUserId] = useState(() => {
         try { return localStorage.getItem('huniasri_session_uid_v1') || null; } catch (e) { return null; }
       });
@@ -1743,6 +1806,37 @@
       const currentUser = data.users.find((u) => u.id === currentUserId) || null;
       const activeOwnerProperty = currentUser?.role === 'owner' ? data.properties.find((p) => p.ownerId === currentUser.id) : null;
 
+      const pullFromCloud = async () => {
+        try {
+          const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+          const res = await cloudFetchAll(cfg);
+          if (!res.ok) return null;
+          let latestUsers = null;
+          setDataRaw((prev) => {
+            const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
+            if (res.admin_settings?.subscriptionSettings) {
+              next.subscriptionSettings = { ...INITIAL_DATA.subscriptionSettings, ...res.admin_settings.subscriptionSettings };
+            }
+            if (res.admin_settings?.announcement) {
+              next.announcement = { ...INITIAL_DATA.announcement, ...res.admin_settings.announcement };
+            }
+            if (res.app_data) {
+              next.users = mergeById(res.app_data.users || [], prev.users || [], false);
+              next.properties = mergeById(res.app_data.properties || [], prev.properties || [], false);
+              next.rooms = mergeById(res.app_data.rooms || [], prev.rooms || [], false);
+              next.payments = mergeById(res.app_data.payments || [], prev.payments || [], false);
+              next.complaints = mergeById(res.app_data.complaints || [], prev.complaints || [], false);
+              next.subscriptionPayments = mergeById(res.app_data.subscriptionPayments || [], prev.subscriptionPayments || [], false);
+            }
+            latestUsers = next.users;
+            return next;
+          });
+          return latestUsers;
+        } catch (err) {
+          return null;
+        }
+      };
+
       useEffect(() => {
         try {
           if (currentUserId) localStorage.setItem('huniasri_session_uid_v1', currentUserId);
@@ -1752,16 +1846,42 @@
 
       useEffect(() => {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
+        if (dirtyRef.current) {
+          dirtyRef.current = false;
+          const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
+          cloudUpsertRow(cfg, 'app_data', {
+            users: data.users,
+            properties: data.properties,
+            rooms: data.rooms,
+            payments: data.payments,
+            complaints: data.complaints,
+            subscriptionPayments: data.subscriptionPayments
+          }).then(() => {
+            try { if (syncChannelRef.current) syncChannelRef.current.postMessage({ type: 'SYNC', ts: Date.now() }); } catch (e) {}
+          }).catch(() => {});
+        }
       }, [data]);
 
       useEffect(() => {
+        pullFromCloud();
+        const timer = setInterval(pullFromCloud, 5000);
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            syncChannelRef.current = new BroadcastChannel('homestay_cloud_sync');
+            syncChannelRef.current.onmessage = () => pullFromCloud();
+          }
+        } catch (e) {}
         const onStorage = (e) => {
           if (e.key === STORAGE_KEY && e.newValue) {
-            try { setData(normalizeData(JSON.parse(e.newValue))); } catch (err) { console.error(err); }
+            try { setDataRaw(normalizeData(JSON.parse(e.newValue))); } catch (err) { console.error(err); }
           }
         };
         window.addEventListener('storage', onStorage);
-        return () => window.removeEventListener('storage', onStorage);
+        return () => {
+          clearInterval(timer);
+          window.removeEventListener('storage', onStorage);
+          try { if (syncChannelRef.current) syncChannelRef.current.close(); } catch (e) {}
+        };
       }, []);
 
       useEffect(() => {
@@ -1819,11 +1939,11 @@
             subSettings={data.subscriptionSettings}
             isExpired={isSubExpired}
             toast={toast}
-            onSubmitProof={handleSubmitSubscriptionProof}
-            onCheckStatus={() => {
+            onCheckStatus={async () => {
+              const cloudUsers = await pullFromCloud();
               const latest = loadSafeData();
-              setData(latest);
-              const refreshedOwner = latest.users.find((u) => u.id === currentUser.id);
+              const usersToCheck = cloudUsers || latest.users;
+              const refreshedOwner = usersToCheck.find((u) => u.id === currentUser.id);
               if (refreshedOwner?.subscriptionStatus === 'pro') {
                 showToast('Selamat! Akun HomeStay Anda sudah aktif!');
               } else {
