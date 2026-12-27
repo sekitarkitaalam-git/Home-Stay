@@ -61,12 +61,17 @@
     };
 
     const cloudFetchAll = async (cfg) => {
-      if (!cfg?.url || !cfg?.anonKey) return { ok: false };
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
       const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?select=id,payload`, {
-        headers: getSupabaseHeaders(cfg.anonKey)
+        headers: getSupabaseHeaders(cfg.anonKey),
+        cache: 'no-store'
       });
-      if (!res.ok) return { ok: false, status: res.status };
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
+      }
       const rows = await res.json();
       const result = { ok: true, admin_settings: null, app_data: null };
       if (Array.isArray(rows)) {
@@ -79,14 +84,19 @@
     };
 
     const cloudUpsertRow = async (cfg, id, payload) => {
-      if (!cfg?.url || !cfg?.anonKey) return false;
+      if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
       const res = await fetch(`${cleanUrl}/rest/v1/homestay_cloud_state?on_conflict=id`, {
         method: 'POST',
         headers: getSupabaseHeaders(cfg.anonKey, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
         body: JSON.stringify([{ id, payload, updated_at: new Date().toISOString() }])
       });
-      return res.ok;
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const errJson = await res.json(); msg = errJson.message || errJson.hint || msg; } catch (e) {}
+        return { ok: false, status: res.status, error: msg };
+      }
+      return { ok: true };
     };
 
     const DEFAULT_SUBSCRIPTION_SETTINGS = {
@@ -285,6 +295,7 @@
       const [sbForm, setSbForm] = useState({ url: data.supabaseConfig?.url || DEFAULT_SUPABASE_CONFIG.url, anonKey: data.supabaseConfig?.anonKey || DEFAULT_SUPABASE_CONFIG.anonKey });
       const [testingSb, setTestingSb] = useState(false);
       const [cloudOnline, setCloudOnline] = useState(false);
+      const [cloudError, setCloudError] = useState('');
       const fileInputRef = useRef(null);
       const syncChannelRef = useRef(null);
 
@@ -300,10 +311,19 @@
           const res = await cloudFetchAll(cfg);
           if (!res.ok) {
             setCloudOnline(false);
-            if (!silent) showToast('Tabel sinkronisasi Supabase belum dibuat. Jalankan SQL terbaru di Supabase SQL Editor.', 'error');
+            setCloudError(res.error || 'Gagal terhubung ke Supabase');
+            if (!silent) showToast(`Gagal sinkron Supabase: ${res.error || 'Jalankan SQL tabel homestay_cloud_state di Supabase'}`, 'error');
             return false;
           }
           setCloudOnline(true);
+          setCloudError('');
+          // Jika cloud belum punya admin_settings tapi lokal sudah punya QRIS/Rekening, langsung kirim ke cloud
+          if (!res.admin_settings && (qrisForm.qrisImage || qrisForm.accountNumber)) {
+            await cloudUpsertRow(cfg, 'admin_settings', {
+              subscriptionSettings: qrisForm,
+              announcement: annForm
+            });
+          }
           setData((prev) => {
             const next = { ...prev, supabaseConfig: { ...cfg, connected: true } };
             if (res.admin_settings?.subscriptionSettings) {
@@ -327,13 +347,14 @@
           return true;
         } catch (err) {
           setCloudOnline(false);
+          setCloudError(err?.message || 'Koneksi jaringan bermasalah');
           return false;
         }
       };
 
       const pushAppDataToCloud = async (nextData) => {
         const cfg = nextData.supabaseConfig?.url ? nextData.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
-        const ok = await cloudUpsertRow(cfg, 'app_data', {
+        const res = await cloudUpsertRow(cfg, 'app_data', {
           users: nextData.users,
           properties: nextData.properties,
           rooms: nextData.rooms,
@@ -341,9 +362,10 @@
           complaints: nextData.complaints,
           subscriptionPayments: nextData.subscriptionPayments
         });
-        if (ok) setCloudOnline(true);
+        if (res.ok) { setCloudOnline(true); setCloudError(''); }
+        else { setCloudError(res.error || 'Gagal menyimpan ke Cloud'); }
         notifySameBrowser();
-        return ok;
+        return res.ok;
       };
 
       useEffect(() => {
@@ -406,15 +428,18 @@
         const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
         setData((prev) => ({ ...prev, subscriptionSettings: cleanSettings }));
         notifySameBrowser();
-        const ok = await cloudUpsertRow(cfg, 'admin_settings', {
+        const res = await cloudUpsertRow(cfg, 'admin_settings', {
           subscriptionSettings: cleanSettings,
           announcement: data.announcement
         });
-        if (ok) {
+        if (res.ok) {
           setCloudOnline(true);
+          setCloudError('');
           showToast('QRIS & Rekening berhasil disimpan ke Supabase Cloud & langsung tampil di Dashboard Owner!');
         } else {
-          showToast('Tersimpan lokal. Jalankan SQL tabel homestay_cloud_state di Supabase agar sinkron ke semua HP!', 'error');
+          setCloudOnline(false);
+          setCloudError(res.error || 'Tabel homestay_cloud_state belum siap');
+          showToast(`Gagal kirim ke Cloud (${res.error}). Jalankan SQL bagian 8 di Supabase SQL Editor!`, 'error');
         }
       };
 
@@ -548,7 +573,7 @@
                     <h1 className="text-[16px] sm:text-[17px] font-extrabold text-slate-900 leading-tight">Admin Panel • HomeStay</h1>
                     <p className="text-[11px] font-medium text-slate-500 flex items-center gap-1.5 mt-0.5">
                       <span className={`w-2 h-2 rounded-full inline-block ${cloudOnline ? 'bg-emerald-500' : 'bg-amber-400'}`} />
-                      {cloudOnline ? 'Terhubung ke Supabase Cloud (Realtime)' : 'Mode Lokal (Jalankan SQL Sync di Supabase)'}
+                      {cloudOnline ? 'Terhubung ke Supabase Cloud (Realtime)' : `Mode Lokal (${cloudError || 'Jalankan SQL Sync di Supabase'})`}
                     </p>
                   </div>
                 </div>
