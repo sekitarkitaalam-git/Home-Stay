@@ -62,7 +62,7 @@
     const SYNC_META_KEY = 'huniasri_sync_meta_v1';
     const BANNER_CACHE_PREFIX = 'huniasri_owner_banners_v1_';
     const MAX_BANNERS_PER_OWNER = 5;
-    const MAX_BANNER_BYTES = 30 * 1024; // Maksimal 30 KB per gambar banner
+    const MAX_BANNER_BYTES = 30 * 1024; // Maksimal 30 KB per gambar
 
     const DEFAULT_SUPABASE_CONFIG = {
       url: 'https://xvknhixavhshsdeautqe.supabase.co',
@@ -109,7 +109,7 @@
       try { localStorage.setItem(BANNER_CACHE_PREFIX + ownerId, JSON.stringify(banners || [])); } catch (e) {}
     };
 
-    // Smart Delta-Sync: hanya cek kolom updated_at (~150 byte) agar tidak menarik data berulang-ulang
+    // Cek cap waktu (updated_at) saja (~150 byte) agar tidak menarik payload berulang-ulang
     const cloudFetchTimestamps = async (cfg, ids = ['admin_settings', 'app_data']) => {
       if (!cfg?.url || !cfg?.anonKey) return { ok: false, error: 'Konfigurasi Supabase kosong' };
       const cleanUrl = cfg.url.replace(/\/$/, '');
@@ -129,7 +129,7 @@
       return { ok: true, timestamps };
     };
 
-    // Hanya unduh payload dari baris yang benar-benar berubah updated_at-nya
+    // Hanya unduh baris yang benar-benar berubah
     const cloudFetchRowsByIds = async (cfg, ids = []) => {
       if (!cfg?.url || !cfg?.anonKey || ids.length === 0) return { ok: true, rows: {} };
       const cleanUrl = cfg.url.replace(/\/$/, '');
@@ -166,6 +166,9 @@
       return { ok: true, updated_at: updatedAt };
     };
 
+    // =========================================================================
+    // ASET SVG RINGAN & MESIN KOMPRESI GAMBAR OTOMATIS (<= 30 KB)
+    // =========================================================================
     const svgToUri = (svg) => `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 
     const IMAGES = {
@@ -200,7 +203,6 @@
           <rect width="240" height="180" fill="#FDF2F8"/>
           <rect x="0" y="125" width="240" height="55" fill="#F5E6D3"/>
           <rect x="150" y="25" width="70" height="90" rx="6" fill="#D1FAE5" stroke="#92400E" stroke-width="4"/>
-          <line x1="185" y1="25" x2="185" y2="115" stroke="#92400E" stroke-width="3"/>
           <rect x="24" y="92" width="115" height="56" rx="10" fill="#92400E"/>
           <rect x="30" y="98" width="103" height="42" rx="8" fill="#FFFFFF"/>
           <rect x="30" y="122" width="103" height="22" rx="6" fill="#EC4899" opacity="0.85"/>
@@ -229,21 +231,115 @@
       makeAvatar: (initials, bg1 = '#EC1C69', bg2 = '#10B981') =>
         svgToUri(`
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-            <defs>
-              <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="${bg1}"/>
-                <stop offset="100%" stop-color="${bg2}"/>
-              </linearGradient>
-            </defs>
+            <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${bg1}"/><stop offset="100%" stop-color="${bg2}"/></linearGradient></defs>
             <rect width="100" height="100" rx="50" fill="url(#g)"/>
-            <text x="50" y="59" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="36" font-weight="800">${initials || 'HS'}</text>
+            <text x="50" y="59" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="36" font-weight="800">${(initials || 'HS').slice(0, 2)}</text>
           </svg>
         `)
     };
 
+    const estimateDataUrlBytes = (dataUrl) => {
+      const base64 = (dataUrl || '').split(',')[1] || '';
+      return Math.ceil((base64.length * 3) / 4);
+    };
+
+    // Mesin kompresi gambar otomatis hingga <= 30 KB (untuk Banner & Foto Kamar)
+    const compressBannerUnder30KB = (file) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            let maxW = 720;
+            let quality = 0.72;
+            let dataUrl = '';
+            let bytes = Infinity;
+
+            for (let attempt = 0; attempt < 12; attempt++) {
+              const scale = Math.min(1, maxW / img.width);
+              const w = Math.max(180, Math.round(img.width * scale));
+              const h = Math.max(120, Math.round(img.height * scale));
+              const canvas = document.createElement('canvas');
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(img, 0, 0, w, h);
+
+              dataUrl = canvas.toDataURL('image/jpeg', quality);
+              bytes = estimateDataUrlBytes(dataUrl);
+              if (bytes <= MAX_BANNER_BYTES) break;
+
+              if (quality > 0.36) {
+                quality = Math.max(0.32, quality - 0.12);
+              } else {
+                maxW = Math.round(maxW * 0.78);
+                quality = Math.max(0.28, quality - 0.04);
+              }
+            }
+            resolve({ dataUrl, sizeKB: Math.max(1, Math.round(bytes / 1024)) });
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+    // Kompresi foto profil pemilik (potong persegi tengah 240x240)
+    const compressAvatarFile = (file) =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const size = 240;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            const minSide = Math.min(img.width, img.height);
+            const sx = (img.width - minSide) / 2;
+            const sy = (img.height - minSide) / 2;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+            resolve(canvas.toDataURL('image/jpeg', 0.75));
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
     // =========================================================================
-    // DATA AWAL BERSIH (MODE PRODUKSI - TANPA DATA DUMMY)
+    // UTILITAS FORMAT & DATA AWAL BERSIH (TANPA DATA DUMMY)
     // =========================================================================
+    const formatIDR = (amount) => 'Rp ' + new Intl.NumberFormat('id-ID').format(Number(amount || 0));
+    const formatDateID = (dateStr) => {
+      if (!dateStr) return '-';
+      const d = new Date(dateStr);
+      return isNaN(d.getTime()) ? dateStr : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+    };
+    const generateId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const calcStayDuration = (checkInDate) => {
+      if (!checkInDate) return 'Baru masuk';
+      const start = new Date(checkInDate);
+      if (isNaN(start.getTime())) return '-';
+      const diffDays = Math.max(1, Math.floor((Date.now() - start.getTime()) / (1000 * 60 * 60 * 24)));
+      const months = Math.floor(diffDays / 30);
+      const days = diffDays % 30;
+      return months > 0 ? `${months} Bulan ${days} Hari` : `${diffDays} Hari`;
+    };
+    const calcDaysLeft = (endDate) => {
+      if (!endDate) return 0;
+      const end = new Date(endDate);
+      if (isNaN(end.getTime())) return 0;
+      return Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    };
+
     const INITIAL_DATA = {
       users: [
         {
@@ -309,178 +405,6 @@
     };
 
     // =========================================================================
-    // IKON SVG INLINE RINGAN
-    // =========================================================================
-    const SvgIcon = ({ className = 'w-4 h-4', strokeWidth = 2, children }) => (
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
-        {children}
-      </svg>
-    );
-
-    const Icons = {
-      Home: (p) => <SvgIcon {...p}><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></SvgIcon>,
-      Bed: (p) => <SvgIcon {...p}><path d="M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8"/><path d="M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4"/><path d="M12 4v6"/><path d="M2 18h20"/></SvgIcon>,
-      User: (p) => <SvgIcon {...p}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></SvgIcon>,
-      Settings: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></SvgIcon>,
-      Search: (p) => <SvgIcon {...p}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></SvgIcon>,
-      Bell: (p) => <SvgIcon {...p}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></SvgIcon>,
-      Sliders: (p) => <SvgIcon {...p}><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></SvgIcon>,
-      CheckCircle: (p) => <SvgIcon {...p}><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></SvgIcon>,
-      AlertCircle: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></SvgIcon>,
-      Calendar: (p) => <SvgIcon {...p}><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></SvgIcon>,
-      Plus: (p) => <SvgIcon {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></SvgIcon>,
-      Chat: (p) => <SvgIcon {...p}><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></SvgIcon>,
-      ChevronRight: (p) => <SvgIcon {...p}><polyline points="9 18 15 12 9 6"/></SvgIcon>,
-      ChevronLeft: (p) => <SvgIcon {...p}><polyline points="15 18 9 12 15 6"/></SvgIcon>,
-      Tag: (p) => <SvgIcon {...p}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></SvgIcon>,
-      Card: (p) => <SvgIcon {...p}><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></SvgIcon>,
-      FileText: (p) => <SvgIcon {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></SvgIcon>,
-      Sun: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></SvgIcon>,
-      Moon: (p) => <SvgIcon {...p}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></SvgIcon>,
-      Download: (p) => <SvgIcon {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></SvgIcon>,
-      Lock: (p) => <SvgIcon {...p}><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></SvgIcon>,
-      Headphones: (p) => <SvgIcon {...p}><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></SvgIcon>,
-      LogOut: (p) => <SvgIcon {...p}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></SvgIcon>,
-      Edit: (p) => <SvgIcon {...p}><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></SvgIcon>,
-      X: (p) => <SvgIcon {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></SvgIcon>,
-      Eye: (p) => <SvgIcon {...p}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></SvgIcon>,
-      EyeOff: (p) => <SvgIcon {...p}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></SvgIcon>,
-      Crown: (p) => <SvgIcon {...p}><path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></SvgIcon>,
-      QrCode: (p) => <SvgIcon {...p}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></SvgIcon>,
-      Megaphone: (p) => <SvgIcon {...p}><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></SvgIcon>,
-      Clock: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></SvgIcon>,
-      Wrench: (p) => <SvgIcon {...p}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></SvgIcon>,
-      Copy: (p) => <SvgIcon {...p}><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></SvgIcon>,
-      Check: (p) => <SvgIcon {...p}><polyline points="20 6 9 17 4 12"/></SvgIcon>,
-      Banknote: (p) => <SvgIcon {...p}><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></SvgIcon>,
-      Grid: (p) => <SvgIcon {...p}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></SvgIcon>,
-      Heart: (p) => <SvgIcon {...p}><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></SvgIcon>,
-      MapPin: (p) => <SvgIcon {...p}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></SvgIcon>,
-      Camera: (p) => <SvgIcon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></SvgIcon>,
-      Image: (p) => <SvgIcon {...p}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></SvgIcon>,
-      Trash: (p) => <SvgIcon {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></SvgIcon>
-    };
-
-    // =========================================================================
-    // HELPER, FORMATTER & MESIN KOMPRESI GAMBAR <= 30 KB
-    // =========================================================================
-    const formatIDR = (amount) => 'Rp ' + new Intl.NumberFormat('id-ID').format(Number(amount || 0));
-
-    const formatDateID = (dateStr) => {
-      if (!dateStr) return '-';
-      const d = new Date(dateStr);
-      return isNaN(d.getTime()) ? dateStr : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-    };
-
-    const generateId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-
-    const calcStayDuration = (checkInDate) => {
-      if (!checkInDate) return 'Baru masuk';
-      const start = new Date(checkInDate);
-      if (isNaN(start.getTime())) return '-';
-      const diffDays = Math.max(1, Math.floor((Date.now() - start.getTime()) / (1000 * 60 * 60 * 24)));
-      const months = Math.floor(diffDays / 30);
-      const days = diffDays % 30;
-      return months > 0 ? `${months} Bulan ${days} Hari` : `${diffDays} Hari`;
-    };
-
-    const calcDaysLeft = (endDate) => {
-      if (!endDate) return 0;
-      const end = new Date(endDate);
-      if (isNaN(end.getTime())) return 0;
-      return Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
-    };
-
-    const copyTextSafe = (text) => {
-      try {
-        const el = document.createElement('textarea');
-        el.value = text || '';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        document.body.removeChild(el);
-      } catch (e) {
-        console.error(e);
-      }
-    };
-
-    const getDataUrlBytes = (dataUrl) => {
-      const base64 = (dataUrl || '').split(',')[1] || '';
-      return Math.ceil((base64.length * 3) / 4);
-    };
-
-    // Mesin kompresi banner otomatis hingga ukuran file STRICT <= 30 KB
-    const compressBannerUnder30KB = (file, maxBytes = MAX_BANNER_BYTES) =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          const img = new Image();
-          img.onload = () => {
-            const widths = [780, 640, 520, 440, 360, 300];
-            const qualities = [0.76, 0.62, 0.5, 0.4, 0.32, 0.25];
-            let bestUrl = '';
-            let bestBytes = Infinity;
-
-            for (let wi = 0; wi < widths.length; wi++) {
-              const targetW = Math.min(widths[wi], img.width);
-              const targetH = Math.max(120, Math.round((img.height / img.width) * targetW));
-              const canvas = document.createElement('canvas');
-              canvas.width = targetW;
-              canvas.height = targetH;
-              const ctx = canvas.getContext('2d');
-              ctx.fillStyle = '#FFFFFF';
-              ctx.fillRect(0, 0, targetW, targetH);
-              ctx.drawImage(img, 0, 0, targetW, targetH);
-
-              for (let qi = 0; qi < qualities.length; qi++) {
-                const candidate = canvas.toDataURL('image/jpeg', qualities[qi]);
-                const bytes = getDataUrlBytes(candidate);
-                if (bytes < bestBytes) {
-                  bestBytes = bytes;
-                  bestUrl = candidate;
-                }
-                if (bytes <= maxBytes) {
-                  resolve({ dataUrl: candidate, sizeKB: Math.max(1, Math.round(bytes / 1024)) });
-                  return;
-                }
-              }
-            }
-            resolve({ dataUrl: bestUrl, sizeKB: Math.max(1, Math.round(bestBytes / 1024)) });
-          };
-          img.onerror = reject;
-          img.src = ev.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-    // Kompresi & crop persegi foto profil pemilik (juga ringan <= 25 KB)
-    const compressAvatarFile = (file, size = 220, quality = 0.72) =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          const img = new Image();
-          img.onload = () => {
-            const minSide = Math.min(img.width, img.height);
-            const sx = (img.width - minSide) / 2;
-            const sy = (img.height - minSide) / 2;
-            const canvas = document.createElement('canvas');
-            canvas.width = size;
-            canvas.height = size;
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, size, size);
-            ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-            resolve(canvas.toDataURL('image/jpeg', quality));
-          };
-          img.onerror = reject;
-          img.src = ev.target.result;
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-
-    // =========================================================================
     // ERROR BOUNDARY (PENGAMAN ANTI LAYAR PUTIH)
     // =========================================================================
     class AppErrorBoundary extends React.Component {
@@ -496,17 +420,13 @@
           return (
             <div className="min-h-screen bg-pink-50 flex items-center justify-center p-6">
               <div className="bg-white rounded-3xl p-6 max-w-sm w-full text-center shadow-xl border border-pink-100">
-                <Icons.AlertCircle className="w-10 h-10 text-[#EC1C69] mx-auto mb-3" />
-                <h2 className="font-extrabold text-slate-900 text-base">Aplikasi Perlu Dimuat Ulang</h2>
-                <p className="text-xs text-slate-500 mt-1 mb-4">{this.state.message}</p>
+                <h2 className="font-extrabold text-[#EC1C69] text-base">Aplikasi Perlu Dimuat Ulang</h2>
+                <p className="text-xs text-slate-500 mt-1.5 mb-4">{this.state.message}</p>
                 <button
-                  onClick={() => {
-                    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-                    window.location.reload();
-                  }}
+                  onClick={() => window.location.reload()}
                   className="w-full py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs"
                 >
-                  Reset Cache & Muat Ulang
+                  Muat Ulang Halaman
                 </button>
               </div>
             </div>
@@ -517,7 +437,57 @@
     }
 
     // =========================================================================
-    // KOMPONEN DEKORASI & BANNER CAROUSEL SLIDE OTOMATIS
+    // IKON SVG INLINE RINGAN
+    // =========================================================================
+    const SvgIcon = ({ className = 'w-4 h-4', strokeWidth = 2, children }) => (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}>
+        {children}
+      </svg>
+    );
+
+    const Icons = {
+      Home: (p) => <SvgIcon {...p}><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></SvgIcon>,
+      Bed: (p) => <SvgIcon {...p}><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></SvgIcon>,
+      User: (p) => <SvgIcon {...p}><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></SvgIcon>,
+      Settings: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></SvgIcon>,
+      Search: (p) => <SvgIcon {...p}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></SvgIcon>,
+      Bell: (p) => <SvgIcon {...p}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></SvgIcon>,
+      Sliders: (p) => <SvgIcon {...p}><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></SvgIcon>,
+      CheckCircle: (p) => <SvgIcon {...p}><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></SvgIcon>,
+      Calendar: (p) => <SvgIcon {...p}><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></SvgIcon>,
+      Plus: (p) => <SvgIcon {...p}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></SvgIcon>,
+      Chat: (p) => <SvgIcon {...p}><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></SvgIcon>,
+      ChevronRight: (p) => <SvgIcon {...p}><polyline points="9 18 15 12 9 6"/></SvgIcon>,
+      ChevronLeft: (p) => <SvgIcon {...p}><polyline points="15 18 9 12 15 6"/></SvgIcon>,
+      Card: (p) => <SvgIcon {...p}><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></SvgIcon>,
+      FileText: (p) => <SvgIcon {...p}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></SvgIcon>,
+      Sun: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></SvgIcon>,
+      Moon: (p) => <SvgIcon {...p}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></SvgIcon>,
+      Download: (p) => <SvgIcon {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></SvgIcon>,
+      Lock: (p) => <SvgIcon {...p}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></SvgIcon>,
+      Headphones: (p) => <SvgIcon {...p}><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></SvgIcon>,
+      LogOut: (p) => <SvgIcon {...p}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></SvgIcon>,
+      Edit: (p) => <SvgIcon {...p}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></SvgIcon>,
+      X: (p) => <SvgIcon {...p}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></SvgIcon>,
+      Eye: (p) => <SvgIcon {...p}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></SvgIcon>,
+      EyeOff: (p) => <SvgIcon {...p}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></SvgIcon>,
+      AlertCircle: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></SvgIcon>,
+      Banknote: (p) => <SvgIcon {...p}><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/></SvgIcon>,
+      Check: (p) => <SvgIcon {...p}><polyline points="20 6 9 17 4 12"/></SvgIcon>,
+      Copy: (p) => <SvgIcon {...p}><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></SvgIcon>,
+      Crown: (p) => <SvgIcon {...p}><path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/></SvgIcon>,
+      QrCode: (p) => <SvgIcon {...p}><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></SvgIcon>,
+      Megaphone: (p) => <SvgIcon {...p}><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></SvgIcon>,
+      Clock: (p) => <SvgIcon {...p}><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></SvgIcon>,
+      Wrench: (p) => <SvgIcon {...p}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></SvgIcon>,
+      Camera: (p) => <SvgIcon {...p}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></SvgIcon>,
+      Image: (p) => <SvgIcon {...p}><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></SvgIcon>,
+      Trash: (p) => <SvgIcon {...p}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></SvgIcon>,
+      Refresh: (p) => <SvgIcon {...p}><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></SvgIcon>
+    };
+
+    // =========================================================================
+    // KOMPONEN DEKORASI KHAS HOMESTAY
     // =========================================================================
     function StayComfortLogo() {
       return (
@@ -556,154 +526,26 @@
       );
     }
 
-    // Banner Slide Otomatis (maks. 5 foto <= 30 KB, swipe jari, tampil di Owner & Penyewa)
-    function PropertyBannerCarousel({ banners = [], title = 'Foto Kontrakan', editable = false, onOpenManager }) {
-      const [index, setIndex] = useState(0);
-      const touchStartX = useRef(null);
-      const safeBanners = Array.isArray(banners) ? banners.filter((b) => b && b.dataUrl) : [];
-
-      useEffect(() => {
-        if (index >= safeBanners.length) setIndex(0);
-      }, [safeBanners.length, index]);
-
-      useEffect(() => {
-        if (safeBanners.length <= 1) return undefined;
-        const t = setInterval(() => {
-          setIndex((prev) => (prev + 1) % safeBanners.length);
-        }, 3500);
-        return () => clearInterval(t);
-      }, [safeBanners.length]);
-
-      const goPrev = () => setIndex((prev) => (prev - 1 + safeBanners.length) % safeBanners.length);
-      const goNext = () => setIndex((prev) => (prev + 1) % safeBanners.length);
-
-      const handleTouchStart = (e) => {
-        touchStartX.current = e.touches && e.touches[0] ? e.touches[0].clientX : null;
-      };
-
-      const handleTouchEnd = (e) => {
-        if (touchStartX.current === null || safeBanners.length <= 1) return;
-        const endX = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : null;
-        if (endX !== null) {
-          const diff = touchStartX.current - endX;
-          if (diff > 35) goNext();
-          else if (diff < -35) goPrev();
-        }
-        touchStartX.current = null;
-      };
-
-      return (
-        <div
-          className="relative rounded-2xl overflow-hidden border border-pink-200/90 bg-white shadow-sm"
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-        >
-          <div className="relative h-40 sm:h-44 w-full bg-slate-100 overflow-hidden">
-            {safeBanners.length > 0 ? (
-              <div
-                className="flex h-full transition-transform duration-500 ease-out"
-                style={{ transform: `translateX(-${index * 100}%)` }}
-              >
-                {safeBanners.map((b, i) => (
-                  <img
-                    key={b.id || i}
-                    src={b.dataUrl}
-                    alt={`${title} ${i + 1}`}
-                    className="w-full h-full object-cover shrink-0"
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="w-full h-full relative">
-                <img src={IMAGES.villaHero} alt="Banner Default" className="w-full h-full object-cover" />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-900/55 via-transparent to-transparent flex items-end p-3">
-                  <p className="text-[11px] font-bold text-white">
-                    {editable ? 'Belum ada foto kontrakan • Upload hingga 5 foto (≤ 30 KB)' : title}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Label Nama Kontrakan & Indikator Slide */}
-            {safeBanners.length > 0 && (
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-900/65 via-slate-900/20 to-transparent px-3 pb-2.5 pt-6 flex items-end justify-between gap-2">
-                <p className="text-[11px] font-extrabold text-white truncate drop-shadow">{title}</p>
-                {safeBanners.length > 1 && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    {safeBanners.map((b, i) => (
-                      <button
-                        key={b.id || i}
-                        type="button"
-                        onClick={() => setIndex(i)}
-                        aria-label={`Slide ${i + 1}`}
-                        className={`h-1.5 rounded-full transition-all ${i === index ? 'w-4 bg-[#EC1C69]' : 'w-1.5 bg-white/75'}`}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Tombol Geser Kiri/Kanan */}
-            {safeBanners.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={goPrev}
-                  aria-label="Sebelumnya"
-                  className="absolute left-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/35 hover:bg-black/55 text-white flex items-center justify-center"
-                >
-                  <Icons.ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={goNext}
-                  aria-label="Berikutnya"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-black/35 hover:bg-black/55 text-white flex items-center justify-center"
-                >
-                  <Icons.ChevronRight className="w-4 h-4" />
-                </button>
-              </>
-            )}
-
-            {/* Tombol Upload / Kelola Banner Khusus Owner */}
-            {editable && (
-              <button
-                type="button"
-                onClick={onOpenManager}
-                className="absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-pink-50 text-[#EC1C69] text-[10px] font-extrabold shadow-md border border-pink-100 flex items-center gap-1"
-              >
-                <Icons.Camera className="w-3.5 h-3.5" />
-                Banner ({safeBanners.length}/{MAX_BANNERS_PER_OWNER})
-              </button>
-            )}
-          </div>
-        </div>
-      );
-    }
-
-    // Modal aman: tidak tertutup sendiri saat drag/blok teks di dalam form
+    // =========================================================================
+    // MODAL BOTTOM SHEET (AMAN SAAT MEMBLOK / SELEKSI TEKS)
+    // =========================================================================
     function BottomSheetModal({ open, onClose, title, darkMode, children }) {
-      const mouseDownOnBackdrop = useRef(false);
+      const pointerDownOnBackdrop = useRef(false);
       if (!open) return null;
       return (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onMouseDown={(e) => {
-            mouseDownOnBackdrop.current = e.target === e.currentTarget;
-          }}
+          onMouseDown={(e) => { pointerDownOnBackdrop.current = e.target === e.currentTarget; }}
           onMouseUp={(e) => {
-            if (mouseDownOnBackdrop.current && e.target === e.currentTarget) {
-              onClose();
-            }
-            mouseDownOnBackdrop.current = false;
+            if (pointerDownOnBackdrop.current && e.target === e.currentTarget) onClose();
+            pointerDownOnBackdrop.current = false;
           }}
         >
           <div
             onMouseDown={(e) => e.stopPropagation()}
             className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl border ${darkMode ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-pink-100 text-slate-800'}`}
           >
-            <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-200/60">
+            <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100">
               <h3 className="font-extrabold text-sm">{title}</h3>
               <button type="button" onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-pink-50 text-slate-600 flex items-center justify-center">
                 <Icons.X className="w-4 h-4" />
@@ -716,13 +558,109 @@
     }
 
     // =========================================================================
-    // MODAL KELOLA BANNER FOTO KONTRAKAN (MAKS. 5 FOTO, KOMPRESI <= 30 KB)
+    // KOMPONEN BANNER SLIDE OTOMATIS KONTRAKAN (PEMILIK & PENYEWA)
+    // =========================================================================
+    function PropertyBannerCarousel({ banners = [], title = 'HomeStay', editable = false, onOpenManager }) {
+      const [index, setIndex] = useState(0);
+      const touchStartX = useRef(null);
+      const list = Array.isArray(banners) ? banners : [];
+      const total = list.length;
+
+      useEffect(() => {
+        if (index >= total && total > 0) setIndex(0);
+      }, [total, index]);
+
+      // Slide otomatis setiap 3,5 detik jika lebih dari 1 gambar
+      useEffect(() => {
+        if (total <= 1) return;
+        const timer = setInterval(() => {
+          setIndex((prev) => (prev + 1) % total);
+        }, 3500);
+        return () => clearInterval(timer);
+      }, [total]);
+
+      const handleTouchStart = (e) => {
+        touchStartX.current = e.touches && e.touches[0] ? e.touches[0].clientX : null;
+      };
+      const handleTouchEnd = (e) => {
+        if (touchStartX.current === null || total <= 1) return;
+        const endX = e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : touchStartX.current;
+        const diff = touchStartX.current - endX;
+        if (Math.abs(diff) > 35) {
+          setIndex((prev) => (diff > 0 ? (prev + 1) % total : (prev - 1 + total) % total));
+        }
+        touchStartX.current = null;
+      };
+
+      return (
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          className="relative rounded-2xl overflow-hidden border border-pink-100 shadow-sm bg-white"
+        >
+          <div className="relative h-40 sm:h-44 w-full bg-slate-100 overflow-hidden">
+            {total === 0 ? (
+              <img src={IMAGES.villaHero} alt={title} className="w-full h-full object-cover" />
+            ) : (
+              <div
+                className="flex h-full transition-transform duration-500 ease-out"
+                style={{ transform: `translateX(-${index * 100}%)` }}
+              >
+                {list.map((b, i) => (
+                  <img
+                    key={b.id || i}
+                    src={b.dataUrl}
+                    alt={`Banner ${i + 1} ${title}`}
+                    className="w-full h-full object-cover shrink-0"
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-900/70 via-slate-900/20 to-transparent px-3.5 py-2.5 flex items-end justify-between">
+              <div className="min-w-0">
+                <p className="text-white text-xs font-extrabold truncate">{title}</p>
+                <p className="text-white/80 text-[10px] font-medium">
+                  {total > 0 ? `Foto Kontrakan ${index + 1}/${total}` : 'Foto Kontrakan Default'}
+                </p>
+              </div>
+              {total > 1 && (
+                <div className="flex items-center gap-1">
+                  {list.map((_, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setIndex(i)}
+                      aria-label={`Slide ${i + 1}`}
+                      className={`h-1.5 rounded-full transition-all ${i === index ? 'w-4 bg-[#EC1C69]' : 'w-1.5 bg-white/70'}`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {editable && (
+              <button
+                type="button"
+                onClick={onOpenManager}
+                className="absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-pink-50 text-[#EC1C69] text-[10px] font-extrabold shadow-md border border-pink-100 flex items-center gap-1"
+              >
+                <Icons.Camera className="w-3.5 h-3.5" />
+                {total > 0 ? `Kelola Banner (${total}/${MAX_BANNERS_PER_OWNER})` : 'Upload Banner'}
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODAL KELOLA BANNER KONTRAKAN (MAKS. 5 GAMBAR, KOMPRESI <= 30 KB)
     // =========================================================================
     function BannerManagerModal({ open, onClose, banners = [], onSaveBanners, darkMode, showToast }) {
       const [localList, setLocalList] = useState(banners);
-      const [compressing, setCompressing] = useState(false);
-      const [saving, setSaving] = useState(false);
-      const inputRef = useRef(null);
+      const [processing, setProcessing] = useState(false);
+      const fileRef = useRef(null);
 
       useEffect(() => {
         if (open) setLocalList(Array.isArray(banners) ? banners : []);
@@ -733,77 +671,61 @@
         if (files.length === 0) return;
         const remaining = MAX_BANNERS_PER_OWNER - localList.length;
         if (remaining <= 0) {
-          showToast(`Maksimal ${MAX_BANNERS_PER_OWNER} foto banner per kontrakan.`, 'error');
+          showToast(`Maksimal ${MAX_BANNERS_PER_OWNER} foto banner per pemilik.`, 'error');
           e.target.value = '';
           return;
         }
-        const selected = files.slice(0, remaining);
-        setCompressing(true);
+        setProcessing(true);
         try {
+          const picked = files.slice(0, remaining);
           const added = [];
-          for (let i = 0; i < selected.length; i++) {
-            const { dataUrl, sizeKB } = await compressBannerUnder30KB(selected[i]);
+          for (let i = 0; i < picked.length; i++) {
+            const { dataUrl, sizeKB } = await compressBannerUnder30KB(picked[i]);
             added.push({ id: generateId('bnr'), dataUrl, sizeKB });
           }
           setLocalList((prev) => [...prev, ...added].slice(0, MAX_BANNERS_PER_OWNER));
-          showToast(`${added.length} foto dikompresi (≤ 30 KB/foto). Klik Simpan Banner!`);
+          showToast(`${added.length} foto banner berhasil dikompresi (≤ 30 KB)!`);
         } catch (err) {
-          showToast('Gagal memproses salah satu foto banner.', 'error');
+          showToast('Gagal memproses foto banner.', 'error');
         } finally {
-          setCompressing(false);
+          setProcessing(false);
           e.target.value = '';
         }
       };
 
-      const handleDelete = (id) => {
-        setLocalList((prev) => prev.filter((item) => item.id !== id));
-      };
-
-      const handleSave = async () => {
-        setSaving(true);
-        await onSaveBanners(localList);
-        setSaving(false);
-        onClose();
-      };
-
       return (
-        <BottomSheetModal open={open} onClose={onClose} title="Banner Foto Kontrakan (Maks. 5 Foto)" darkMode={darkMode}>
-          <div className="space-y-4">
-            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 leading-relaxed">
-              Foto yang diunggah otomatis dikompresi <b>maksimal 30 KB</b> agar ringan, tampil sebagai <b>slide otomatis</b> di Dashboard Pemilik & langsung terlihat oleh semua penyewa Anda.
+        <BottomSheetModal open={open} onClose={onClose} title="Banner Foto Kontrakan (Slide Otomatis)" darkMode={darkMode}>
+          <div className="space-y-3.5">
+            <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
+              Unggah hingga <b>{MAX_BANNERS_PER_OWNER} foto kontrakan</b>. Setiap gambar otomatis dikompresi <b>maksimal 30 KB</b> agar cepat dimuat & langsung tampil bergeser otomatis di dashboard Pemilik maupun Penyewa.
             </div>
 
-            <input ref={inputRef} type="file" accept="image/*" multiple onChange={handlePickFiles} className="hidden" />
-
+            <input ref={fileRef} type="file" accept="image/*" multiple onChange={handlePickFiles} className="hidden" />
             <button
               type="button"
-              disabled={compressing || localList.length >= MAX_BANNERS_PER_OWNER}
-              onClick={() => inputRef.current && inputRef.current.click()}
+              disabled={processing || localList.length >= MAX_BANNERS_PER_OWNER}
+              onClick={() => fileRef.current && fileRef.current.click()}
               className="w-full py-3 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 hover:bg-pink-50 text-[#EC1C69] text-xs font-extrabold flex items-center justify-center gap-2 disabled:opacity-50"
             >
-              <Icons.Image className="w-4 h-4" />
-              {compressing
-                ? 'Mengompresi gambar (≤ 30 KB)...'
-                : localList.length >= MAX_BANNERS_PER_OWNER
-                ? `Batas Maksimal Tercapai (${MAX_BANNERS_PER_OWNER}/${MAX_BANNERS_PER_OWNER})`
-                : `Upload Foto Kontrakan (${localList.length}/${MAX_BANNERS_PER_OWNER})`}
+              <Icons.Camera className="w-4 h-4" />
+              {processing ? 'Mengompresi gambar (≤ 30 KB)...' : `Upload Foto Banner (${localList.length}/${MAX_BANNERS_PER_OWNER})`}
             </button>
 
             {localList.length === 0 ? (
               <p className="text-center py-6 text-xs text-slate-400">Belum ada foto banner diunggah.</p>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
-                {localList.map((item, idx) => (
-                  <div key={item.id || idx} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-                    <img src={item.dataUrl} alt={`Banner ${idx + 1}`} className="w-full h-24 object-cover" />
-                    <span className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[9px] font-bold">
-                      #{idx + 1} • {item.sizeKB || '<30'} KB
+                {localList.map((b, idx) => (
+                  <div key={b.id || idx} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                    <img src={b.dataUrl} alt={`Banner ${idx + 1}`} className="w-full h-24 object-cover" />
+                    <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9px] font-bold">
+                      #{idx + 1} • {b.sizeKB || '<30'} KB
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleDelete(item.id)}
-                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
-                      aria-label="Hapus Banner"
+                      onClick={() => setLocalList((prev) => prev.filter((item) => item.id !== b.id))}
+                      className="absolute top-1 right-1 w-6 h-6 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                      aria-label="Hapus banner"
                     >
                       <Icons.Trash className="w-3.5 h-3.5" />
                     </button>
@@ -814,11 +736,14 @@
 
             <button
               type="button"
-              disabled={saving || compressing}
-              onClick={handleSave}
-              className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md disabled:opacity-50"
+              disabled={processing}
+              onClick={async () => {
+                await onSaveBanners(localList);
+                onClose();
+              }}
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white font-bold text-xs shadow-md disabled:opacity-50"
             >
-              {saving ? 'Menyimpan ke Cloud...' : 'Simpan Banner Kontrakan'}
+              Simpan & Terbitkan Banner ke Penyewa
             </button>
           </div>
         </BottomSheetModal>
@@ -826,7 +751,173 @@
     }
 
     // =========================================================================
-    // MODAL CHECKOUT LANGGANAN PRO (SINKRON DENGAN QRIS & BANK ADMIN)
+    // LAYAR AKTIVASI AKUN BERBAYAR (KUNCI AKSES SEBELUM DIKONFIRMASI ADMIN)
+    // =========================================================================
+    function ActivationGateScreen({ owner, property, subSettings, isExpired, cloudStatus, toast, onSubmitProof, onRefreshPaymentInfo, onCheckStatus, onLogout }) {
+      const [method, setMethod] = useState('qris');
+      const [proofNote, setProofNote] = useState('');
+      const [copied, setCopied] = useState(false);
+
+      const settings = subSettings || INITIAL_DATA.subscriptionSettings;
+      const price = Number(settings.annualPrice || 150000);
+      const isPending = owner?.subscriptionStatus === 'pending';
+
+      const handleCopyRek = () => {
+        const text = settings.accountNumber || '';
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1600);
+        } catch (e) {}
+      };
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!proofNote.trim()) return;
+        onSubmitProof(method, proofNote.trim());
+        setProofNote('');
+      };
+
+      const adminWaClean = (settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62');
+      const waUrl = adminWaClean
+        ? `https://wa.me/${adminWaClean}?text=${encodeURIComponent(`Halo Admin HomeStay, saya ${owner?.name} (${property?.name || 'Pemilik'}) ingin konfirmasi pembayaran aktivasi akun sebesar ${formatIDR(price)} melalui ${method === 'qris' ? 'QRIS' : 'Bank Transfer'}.`)}`
+        : '';
+
+      return (
+        <div className="min-h-screen bg-[#F3F4F6] flex justify-center p-0 sm:p-4">
+          {toast && (
+            <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-xl text-xs font-bold border ${toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-white border-emerald-200 text-emerald-700'}`}>
+              {toast.message}
+            </div>
+          )}
+
+          <div className="w-full max-w-[430px] bg-white sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="bg-gradient-to-r from-[#EC1C69] to-emerald-500 p-5 text-white">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold opacity-90 flex items-center gap-1.5">
+                    <Icons.Lock className="w-3.5 h-3.5" />
+                    {isExpired ? 'Perpanjangan Akun Berbayar HomeStay' : 'Aktivasi Akun Berbayar HomeStay'}
+                  </p>
+                  <h1 className="text-lg font-extrabold truncate mt-0.5">{property?.name || 'HomeStay'}</h1>
+                  <p className="text-[11px] opacity-90">Pemilik: {owner?.name}</p>
+                </div>
+                <button type="button" onClick={onLogout} className="px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1 shrink-0">
+                  <Icons.LogOut className="w-3.5 h-3.5" /> Keluar
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4 flex-1">
+              <div className="flex items-center justify-between gap-2 text-[10px] px-3 py-2 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-600 truncate">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${cloudStatus?.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                  {cloudStatus?.online ? 'Sinkron Supabase Cloud' : (cloudStatus?.error || 'Mode Lokal')}
+                </span>
+                <button type="button" onClick={onRefreshPaymentInfo} className="shrink-0 font-bold text-[#EC1C69] flex items-center gap-1">
+                  <Icons.Refresh className="w-3 h-3" /> Muat Ulang
+                </button>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-pink-50/70 border border-pink-200 flex items-center justify-between">
+                <div>
+                  <p className="text-[11px] font-bold text-[#EC1C69]">Biaya Keaktifan Akun (1 Tahun)</p>
+                  <p className="text-xl font-extrabold text-slate-900 mt-0.5">{formatIDR(price)} <span className="text-xs font-medium text-slate-500">/ tahun</span></p>
+                </div>
+                <span className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold ${isPending ? 'bg-amber-100 text-amber-700' : 'bg-white text-[#EC1C69] border border-pink-200'}`}>
+                  {isPending ? 'Menunggu Admin' : 'Wajib Aktif'}
+                </span>
+              </div>
+
+              {isPending ? (
+                <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-3">
+                  <Icons.Clock className="w-10 h-10 text-amber-600 mx-auto" />
+                  <h2 className="text-sm font-extrabold text-amber-950">Menunggu Konfirmasi Admin Utama</h2>
+                  <p className="text-xs text-amber-800 leading-relaxed">
+                    Bukti pembayaran Anda sudah terkirim. Begitu Admin Utama menyetujui di Panel Admin, seluruh fitur dashboard HomeStay Anda akan langsung terbuka otomatis.
+                  </p>
+                  <button type="button" onClick={onCheckStatus} className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5">
+                    <Icons.Refresh className="w-4 h-4" /> Cek Status Aktivasi Sekarang
+                  </button>
+                  {waUrl && (
+                    <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-white border border-emerald-300 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5">
+                      <Icons.Chat className="w-4 h-4" /> Konfirmasi via WhatsApp Admin
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Pilih metode pembayaran <b>QRIS</b> atau <b>Bank Transfer</b> di bawah ini, lalu tekan <b>Konfirmasi Pembayaran</b> agar Admin Utama segera mengaktifkan akun Anda.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button type="button" onClick={() => setMethod('qris')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 ${method === 'qris' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
+                      <Icons.QrCode className="w-4 h-4" /> QRIS
+                    </button>
+                    <button type="button" onClick={() => setMethod('bank')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 ${method === 'bank' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
+                      <Icons.Card className="w-4 h-4" /> Bank Transfer
+                    </button>
+                  </div>
+
+                  {method === 'qris' ? (
+                    <div className="p-4 rounded-2xl border-2 border-dashed border-pink-200 bg-pink-50/30 text-center">
+                      {settings.qrisImage ? (
+                        <img src={settings.qrisImage} alt="Barcode QRIS" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 shadow-sm object-contain" />
+                      ) : (
+                        <div className="py-6 text-slate-400">
+                          <Icons.QrCode className="w-14 h-14 mx-auto mb-2 opacity-60" />
+                          <p className="text-xs font-semibold text-slate-500">Barcode QRIS belum diunggah Admin Utama.</p>
+                        </div>
+                      )}
+                      <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS & transfer {formatIDR(price)}</p>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'Bank Belum Diatur'}</span>
+                        {settings.accountNumber && (
+                          <button type="button" onClick={handleCopyRek} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
+                            {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />} {copied ? 'Disalin' : 'Salin'}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-lg font-extrabold tracking-wide text-slate-900">{settings.accountNumber || 'Belum diatur Admin'}</p>
+                      <p className="text-xs text-slate-600">a.n. <b>{settings.accountHolder || '-'}</b></p>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">{settings.instructions}</p>
+
+                  <form onSubmit={handleSubmit} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
+                      <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800" />
+                    </div>
+                    <button type="submit" className="w-full py-3 rounded-xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white font-bold text-xs shadow-md">
+                      Konfirmasi Pembayaran ({formatIDR(price)})
+                    </button>
+                    {waUrl && (
+                      <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
+                        <Icons.Chat className="w-4 h-4" /> Kirim Bukti ke WhatsApp Admin
+                      </a>
+                    )}
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODAL PERPANJANGAN / LANGGANAN PRO
     // =========================================================================
     function SubscriptionCheckoutModal({ open, onClose, owner, subSettings, darkMode, onSubmitProof }) {
       const [method, setMethod] = useState('qris');
@@ -837,24 +928,42 @@
       const price = Number(settings.annualPrice || 150000);
 
       const handleCopyRek = () => {
-        copyTextSafe(settings.accountNumber || '');
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
+        const text = settings.accountNumber || '';
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1600);
+        } catch (e) {}
       };
 
-      const waUrl = `https://wa.me/${(settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(
-        `Halo Admin HomeStay, saya ${owner?.name} ingin konfirmasi pembayaran langganan PRO Tahunan sebesar ${formatIDR(price)}.`
-      )}`;
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!proofNote.trim()) return;
+        onSubmitProof(method, proofNote.trim());
+        setProofNote('');
+      };
+
+      const adminWaClean = (settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62');
+      const waUrl = adminWaClean
+        ? `https://wa.me/${adminWaClean}?text=${encodeURIComponent(`Halo Admin HomeStay, saya ${owner?.name} ingin konfirmasi perpanjangan langganan PRO Tahunan sebesar ${formatIDR(price)}.`)}`
+        : '';
 
       return (
         <BottomSheetModal open={open} onClose={onClose} title="Langganan PRO HomeStay (Tahunan)" darkMode={darkMode}>
           <div className="space-y-4">
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-semibold opacity-90 flex items-center gap-1"><Icons.Crown className="w-3.5 h-3.5" /> Paket Pemilik Kontrakan PRO</p>
+                <p className="text-[11px] font-semibold opacity-90 flex items-center gap-1"><Icons.Crown className="w-3.5 h-3.5" /> Paket Pemilik PRO</p>
                 <p className="text-xl font-extrabold mt-0.5">{formatIDR(price)} <span className="text-xs font-medium">/ tahun</span></p>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-bold">{owner?.subscriptionStatus === 'pro' ? 'PRO Aktif' : '12 Bulan'}</span>
+              <span className="px-2.5 py-1 rounded-full bg-white/20 text-[10px] font-bold">
+                {owner?.subscriptionStatus === 'pro' ? 'PRO Aktif' : '12 Bulan'}
+              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -869,23 +978,19 @@
             {method === 'qris' ? (
               <div className="p-4 rounded-2xl border-2 border-dashed border-pink-200 bg-pink-50/30 text-center">
                 {settings.qrisImage ? (
-                  <img src={settings.qrisImage} alt="QRIS Langganan" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 object-contain shadow-sm" />
+                  <img src={settings.qrisImage} alt="QRIS" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 shadow-sm object-contain" />
                 ) : (
-                  <div className="py-6 text-slate-500">
-                    <Icons.QrCode className="w-16 h-16 mx-auto mb-2 text-slate-400" />
-                    <p className="text-xs font-bold">Barcode QRIS belum diunggah Admin Utama.</p>
-                  </div>
+                  <p className="text-xs text-slate-500 py-6">Barcode QRIS belum diunggah oleh Admin Utama.</p>
                 )}
                 <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS & bayar {formatIDR(price)}</p>
               </div>
             ) : (
-              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'BANK BELUM DIATUR'}</span>
+                  <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'Bank Belum Diatur'}</span>
                   {settings.accountNumber && (
                     <button type="button" onClick={handleCopyRek} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
-                      {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />}
-                      {copied ? 'Disalin' : 'Salin No. Rek'}
+                      {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />} {copied ? 'Disalin' : 'Salin'}
                     </button>
                   )}
                 </div>
@@ -894,16 +999,16 @@
               </div>
             )}
 
-            <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">{settings.instructions}</p>
-
-            <form onSubmit={(e) => { e.preventDefault(); if (!proofNote.trim()) return; onSubmitProof(method, proofNote.trim()); setProofNote(''); }} className="space-y-3">
+            <form onSubmit={handleSubmit} className="space-y-3">
               <div>
                 <label className="block text-xs font-bold mb-1">Catatan / Nomor Referensi Bukti Transfer *</label>
-                <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800" />
+                <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Sudah transfer via QRIS / Bank a.n Pemilik" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800" />
               </div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">Konfirmasi Pembayaran ({formatIDR(price)})</button>
-              {settings.adminWa && (
-                <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
+              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs shadow-md">
+                Konfirmasi Pembayaran ({formatIDR(price)})
+              </button>
+              {waUrl && (
+                <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
                   <Icons.Chat className="w-4 h-4" /> Kirim Bukti via WhatsApp Admin
                 </a>
               )}
@@ -914,220 +1019,29 @@
     }
 
     // =========================================================================
-    // GERBANG AKTIVASI AKUN BERBAYAR (WAJIB TRANSFER & KONFIRMASI ADMIN)
-    // =========================================================================
-    function ActivationGateScreen({ owner, property, subSettings, isExpired, cloudStatus, toast, onSubmitProof, onCheckStatus, onRefreshPaymentInfo, onLogout }) {
-      const [method, setMethod] = useState('qris');
-      const [proofNote, setProofNote] = useState('');
-      const [copied, setCopied] = useState(false);
-      const [resubmitMode, setResubmitMode] = useState(false);
-      const [refreshing, setRefreshing] = useState(false);
-      const settings = subSettings || INITIAL_DATA.subscriptionSettings;
-      const price = Number(settings.annualPrice || 150000);
-      const isPending = owner?.subscriptionStatus === 'pending' && !resubmitMode;
-
-      const handleCopyRek = () => {
-        copyTextSafe(settings.accountNumber || '');
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      };
-
-      const waUrl = `https://wa.me/${(settings.adminWa || '').replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(
-        `Halo Admin HomeStay, saya ${owner?.name} (${property?.name || 'Pemilik Kontrakan'}) sudah melakukan transfer aktivasi akun sebesar ${formatIDR(price)} via ${method === 'qris' ? 'QRIS' : 'Bank Transfer'}. Mohon konfirmasi aktivasi akun saya.`
-      )}`;
-
-      const handleSubmit = (e) => {
-        e.preventDefault();
-        if (!proofNote.trim()) return;
-        onSubmitProof(method, proofNote.trim());
-        setProofNote('');
-        setResubmitMode(false);
-      };
-
-      return (
-        <div className="min-h-screen bg-gradient-to-b from-pink-50 via-white to-emerald-50 flex items-center justify-center p-4">
-          {toast && (
-            <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-lg text-xs font-bold border max-w-[90vw] ${toast.type === 'error' ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-white border-emerald-200 text-emerald-700'}`}>
-              {toast.message}
-            </div>
-          )}
-
-          <div className="w-full max-w-md bg-white rounded-3xl shadow-xl border border-pink-100 overflow-hidden">
-            <div className="relative p-5 bg-gradient-to-r from-[#EC1C69] to-emerald-500 text-white">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold opacity-90 flex items-center gap-1.5">
-                    <Icons.Lock className="w-3.5 h-3.5" /> {isExpired ? 'Masa Aktif Langganan Habis' : 'Aktivasi Akun Berbayar HomeStay'}
-                  </p>
-                  <h1 className="text-lg font-extrabold truncate mt-0.5">{property?.name || 'HomeStay'}</h1>
-                  <p className="text-[11px] opacity-90 truncate">Pemilik: {owner?.name}</p>
-                </div>
-                <button type="button" onClick={onLogout} className="shrink-0 px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold flex items-center gap-1">
-                  <Icons.LogOut className="w-3.5 h-3.5" /> Keluar
-                </button>
-              </div>
-            </div>
-
-            <div className="p-5 space-y-4">
-              {isPending ? (
-                <div className="text-center space-y-4 py-2">
-                  <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-500 flex items-center justify-center">
-                    <Icons.Clock className="w-8 h-8" />
-                  </div>
-                  <div>
-                    <h2 className="text-base font-extrabold text-slate-900">Menunggu Konfirmasi Admin Utama</h2>
-                    <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                      Konfirmasi pembayaran Anda sebesar <b className="text-[#EC1C69]">{formatIDR(price)}/tahun</b> telah terkirim. Selama Admin Utama belum mengaktifkan akun Anda, fitur dashboard belum dapat dibuka.
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 font-semibold">
-                    Begitu Admin Utama menyetujui di Panel Admin, klik tombol di bawah untuk langsung membuka aplikasi HomeStay Anda.
-                  </div>
-
-                  <div className="space-y-2.5 pt-1">
-                    <button type="button" onClick={onCheckStatus} className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
-                      Cek Status Aktivasi Sekarang
-                    </button>
-                    {settings.adminWa && (
-                      <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5">
-                        <Icons.Chat className="w-4 h-4" /> Hubungi Admin Utama via WhatsApp
-                      </a>
-                    )}
-                    <button type="button" onClick={() => setResubmitMode(true)} className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px]">
-                      Kirim Ulang Bukti Pembayaran
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="p-3.5 rounded-2xl bg-pink-50/70 border border-pink-200 flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] font-bold text-[#EC1C69]">Biaya Keaktifan Akun (1 Tahun)</p>
-                      <p className="text-xl font-extrabold text-slate-900">{formatIDR(price)} <span className="text-xs font-medium text-slate-500">/ tahun</span></p>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full bg-white border border-pink-200 text-[#EC1C69] text-[10px] font-extrabold">Wajib Aktif</span>
-                  </div>
-
-                  <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Pilih metode pembayaran <b>QRIS</b> atau <b>Bank Transfer</b> di bawah ini, lalu tekan <b>Konfirmasi Pembayaran</b> agar Admin Utama segera mengaktifkan akun Anda.
-                  </p>
-
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-[10px]">
-                    <span className="flex items-center gap-1.5 font-semibold text-slate-600 truncate">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${cloudStatus?.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
-                      {cloudStatus?.online ? 'Tersinkron dengan Admin Utama' : (cloudStatus?.error ? `Sinkronisasi: ${cloudStatus.error}` : 'Menyinkronkan data Admin...')}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={refreshing}
-                      onClick={async () => {
-                        setRefreshing(true);
-                        if (onRefreshPaymentInfo) await onRefreshPaymentInfo();
-                        setRefreshing(false);
-                      }}
-                      className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-pink-200 text-[#EC1C69] font-bold hover:bg-pink-50 disabled:opacity-50"
-                    >
-                      {refreshing ? 'Memuat...' : 'Muat Ulang'}
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button type="button" onClick={() => setMethod('qris')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'qris' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
-                      <Icons.QrCode className="w-4 h-4" /> QRIS
-                    </button>
-                    <button type="button" onClick={() => setMethod('bank')} className={`py-2.5 rounded-xl text-xs font-bold border flex items-center justify-center gap-1.5 transition ${method === 'bank' ? 'bg-[#EC1C69] text-white border-[#EC1C69] shadow-sm' : 'bg-white text-slate-600 border-slate-200'}`}>
-                      <Icons.Card className="w-4 h-4" /> Bank Transfer
-                    </button>
-                  </div>
-
-                  {method === 'qris' ? (
-                    <div className="p-4 rounded-2xl border-2 border-dashed border-pink-200 bg-pink-50/30 text-center">
-                      {settings.qrisImage ? (
-                        <img src={settings.qrisImage} alt="QRIS HomeStay" className="max-h-56 mx-auto rounded-xl bg-white p-1.5 object-contain shadow-sm" />
-                      ) : (
-                        <div className="py-5 text-slate-500">
-                          <Icons.QrCode className="w-14 h-14 mx-auto mb-2 text-slate-400" />
-                          <p className="text-xs font-bold">Barcode QRIS belum diunggah Admin Utama.</p>
-                        </div>
-                      )}
-                      <p className="text-[11px] font-bold text-slate-700 mt-2">Scan QRIS & transfer {formatIDR(price)}</p>
-                    </div>
-                  ) : (
-                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-emerald-700 uppercase">{settings.bankName || 'BANK BELUM DIATUR'}</span>
-                        {settings.accountNumber && (
-                          <button type="button" onClick={handleCopyRek} className="px-2.5 py-1 rounded-lg bg-white text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1">
-                            {copied ? <Icons.Check className="w-3 h-3" /> : <Icons.Copy className="w-3 h-3" />}
-                            {copied ? 'Disalin' : 'Salin No. Rek'}
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-lg font-extrabold tracking-wide text-slate-900">{settings.accountNumber || 'Belum diatur Admin'}</p>
-                      <p className="text-xs text-slate-600">a.n. <b>{settings.accountHolder || '-'}</b></p>
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">{settings.instructions}</p>
-
-                  <form onSubmit={handleSubmit} className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-bold mb-1">Nama Pengirim / No. Referensi Bukti Transfer *</label>
-                      <input required value={proofNote} onChange={(e) => setProofNote(e.target.value)} placeholder="cth: Transfer QRIS / Bank a.n Pemilik Ref #1234" className="w-full px-3.5 py-2.5 rounded-xl border border-pink-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-400" />
-                    </div>
-                    <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] hover:bg-pink-700 text-white font-bold text-xs shadow-md">
-                      Konfirmasi Pembayaran ({formatIDR(price)})
-                    </button>
-                    {settings.adminWa && (
-                      <a href={waUrl} target="_blank" rel="noreferrer" className="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center justify-center gap-1.5 border border-emerald-200">
-                        <Icons.Chat className="w-4 h-4" /> Kirim Bukti via WhatsApp Admin
-                      </a>
-                    )}
-                  </form>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    // =========================================================================
-    // TAB 1: BERANDA (DENGAN BANNER SLIDE OTOMATIS KONTRAKAN)
+    // TAB 1: BERANDA (BANNER SLIDE OTOMATIS + RINGKASAN PENDAPATAN & OKUPANSI)
     // =========================================================================
     function BerandaTab({ owner, property, banners, rooms, payments, subSettings, darkMode, searchQuery, onGoToRooms, onOpenProModal, onOpenBannerModal, onBookRoom }) {
-      const [selectedCat, setSelectedCat] = useState('Semua Homestay');
-      const categories = [
-        { id: 'Semua Homestay', icon: Icons.Grid },
-        { id: 'Favorit', icon: Icons.Heart },
-        { id: 'Dekat Wisata', icon: Icons.MapPin },
-        { id: 'Villa Murah', icon: Icons.Home },
-        { id: 'Promo', icon: Icons.Tag }
-      ];
+      const totalRevenue = useMemo(() => {
+        return payments.filter((p) => p.status === 'verified').reduce((s, p) => s + Number(p.amount || 0), 0);
+      }, [payments]);
 
-      const totalRevenue = useMemo(
-        () => payments.filter((p) => p.status === 'verified').reduce((s, p) => s + Number(p.amount || 0), 0),
-        [payments]
-      );
       const totalUnits = rooms.length;
       const availableCount = rooms.filter((r) => r.status === 'available').length;
       const occupiedCount = rooms.filter((r) => r.status === 'occupied').length;
       const occupancyPct = totalUnits > 0 ? Math.round((occupiedCount / totalUnits) * 100) : 0;
 
       const filteredRooms = rooms.filter((r) => {
-        const matchCat = selectedCat === 'Semua Homestay' || r.category === selectedCat;
         const q = (searchQuery || '').toLowerCase();
-        const matchQ = !q || r.name.toLowerCase().includes(q) || (r.featuredTitle || '').toLowerCase().includes(q);
-        return matchCat && matchQ;
+        return !q || r.name.toLowerCase().includes(q) || (r.specs || '').toLowerCase().includes(q);
       });
 
       return (
         <div className="space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className={`text-[20px] font-extrabold leading-snug ${darkMode ? 'text-white' : 'text-slate-900'}`}>
-                Selamat Pagi, {owner.shortName || owner.name}!
+              <h2 className={`text-[19px] font-extrabold leading-snug ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                Halo, {owner.shortName || owner.name}!
               </h2>
               <p className={`text-xs mt-0.5 ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Kelola Home Stay Anda Hari Ini
@@ -1135,83 +1049,78 @@
             </div>
             <button
               onClick={onOpenProModal}
-              className={`shrink-0 px-2.5 py-1.5 rounded-full text-[10px] font-extrabold flex items-center gap-1 border ${owner.subscriptionStatus === 'pro' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-pink-50 text-[#EC1C69] border-pink-200'}`}
+              className="shrink-0 px-2.5 py-1.5 rounded-full text-[10px] font-extrabold flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200"
             >
-              <Icons.Crown className="w-3 h-3" />
-              {owner.subscriptionStatus === 'pro' ? 'PRO Aktif' : `PRO ${formatIDR(subSettings?.annualPrice || 150000)}/thn`}
+              <Icons.Crown className="w-3 h-3" /> PRO Aktif
             </button>
           </div>
 
-          {/* BANNER SLIDE OTOMATIS KONTRAKAN (UPLOAD MAKS. 5 FOTO <= 30 KB) */}
+          {/* BANNER FOTO KONTRAKAN (SLIDE OTOMATIS + TOMBOL UPLOAD OWNER) */}
           <PropertyBannerCarousel
             banners={banners}
-            title={property?.name || 'Foto Kontrakan Anda'}
+            title={property?.name || 'HomeStay'}
             editable={true}
             onOpenManager={onOpenBannerModal}
           />
 
-          <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-3.5 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-white'}`}>
+          {/* KARTU RINGKASAN PENDAPATAN & OKUPANSI */}
+          <div className={`relative rounded-2xl border-[1.8px] border-[#EC1C69] p-4 shadow-sm overflow-hidden ${darkMode ? 'bg-slate-800' : 'bg-white'}`}>
             <EmeraldRibbonOverlay />
-            <div className="relative z-10 flex items-center justify-between gap-3">
+            <div className="relative z-10 grid grid-cols-2 gap-3">
               <div>
-                <p className="text-[11px] font-medium text-slate-500">Pendapatan Terverifikasi:</p>
-                <p className={`text-[19px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
+                <p className="text-[11px] font-medium text-slate-500">Total Pendapatan:</p>
+                <p className={`text-[18px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{formatIDR(totalRevenue)}</p>
+                <p className="text-[10px] text-emerald-600 font-bold mt-1">Tercatat & Terverifikasi</p>
               </div>
-              <div className="text-right pr-2">
-                <p className="text-[11px] font-medium text-slate-500">Okupansi Kamar:</p>
-                <p className="text-[19px] font-extrabold text-emerald-600 leading-tight mt-0.5">{occupancyPct}%</p>
+              <div className="border-l border-slate-200/80 pl-3">
+                <p className="text-[11px] font-medium text-slate-500">Tingkat Okupansi:</p>
+                <p className={`text-[18px] font-extrabold leading-tight mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{occupancyPct}%</p>
+                <p className="text-[10px] text-slate-500 mt-1">{occupiedCount} dari {totalUnits} kamar terisi</p>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-            {categories.map((cat) => {
-              const Icon = cat.icon;
-              const active = selectedCat === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  onClick={() => setSelectedCat(cat.id)}
-                  className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 border transition ${active ? 'bg-[#EC1C69] text-white border-[#EC1C69]' : darkMode ? 'bg-slate-800 text-slate-200 border-slate-700' : 'bg-white text-slate-700 border-emerald-400/70'}`}
-                >
-                  <Icon className={`w-3.5 h-3.5 ${active ? 'text-white' : 'text-emerald-600'}`} />
-                  {cat.id}
-                </button>
-              );
-            })}
+          {/* STATUS KAMAR SAAT INI */}
+          <div className={`rounded-2xl p-4 border shadow-xs ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
+            <h3 className={`text-[13px] font-extrabold mb-3 ${darkMode ? 'text-white' : 'text-slate-900'}`}>Status Kamar Saat Ini</h3>
+            <div className="grid grid-cols-3 divide-x divide-slate-200/80">
+              <div className="pr-2">
+                <p className="text-[10px] text-slate-500 font-medium">Total Unit</p>
+                <p className={`text-lg font-extrabold mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{totalUnits}</p>
+              </div>
+              <div className="px-3">
+                <p className="text-[10px] text-slate-500 font-medium">Tersedia</p>
+                <p className="text-lg font-extrabold text-emerald-600 mt-0.5">{availableCount}</p>
+              </div>
+              <div className="pl-3">
+                <p className="text-[10px] text-slate-500 font-medium">Terisi</p>
+                <p className="text-lg font-extrabold text-[#EC1C69] mt-0.5">{occupiedCount}</p>
+              </div>
+            </div>
           </div>
 
+          {/* DAFTAR KAMAR RINGKAS */}
           <div>
             <div className="flex items-center justify-between mb-2.5">
-              <h3 className={`text-[14px] font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Daftar Unit Kamar Anda</h3>
-              <button onClick={onGoToRooms} className="text-xs font-bold text-[#EC1C69] hover:underline">Lihat Semua</button>
+              <h3 className={`text-[14px] font-extrabold ${darkMode ? 'text-white' : 'text-slate-900'}`}>Daftar Kamar Anda</h3>
+              <button onClick={onGoToRooms} className="text-xs font-bold text-[#EC1C69]">Kelola Semua</button>
             </div>
-
             {filteredRooms.length === 0 ? (
-              <div className={`rounded-2xl p-6 border border-dashed text-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-pink-200'}`}>
-                <Icons.Bed className="w-8 h-8 text-[#EC1C69] mx-auto mb-2" />
-                <p className="text-xs font-extrabold">Belum ada kamar terdaftar</p>
-                <p className="text-[11px] text-slate-400 mt-1 mb-3">Tambahkan kamar pertama Anda untuk mulai mengelola penyewa.</p>
-                <button onClick={onGoToRooms} className="px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar Sekarang</button>
+              <div className="rounded-2xl p-6 bg-white border border-dashed border-slate-200 text-center">
+                <p className="text-xs font-bold text-slate-500">Belum ada kamar ditambahkan.</p>
+                <button onClick={onGoToRooms} className="mt-2.5 px-4 py-2 rounded-xl bg-[#EC1C69] text-white text-xs font-bold">+ Tambah Kamar Pertama</button>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {filteredRooms.slice(0, 3).map((room) => (
                   <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 items-center ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                    <div className="relative w-[92px] h-[84px] rounded-xl overflow-hidden shrink-0">
-                      <img src={room.image} alt={room.name} className="w-full h-full object-cover" />
-                      <span className={`absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold ${room.status === 'available' ? 'bg-emerald-100 text-emerald-700' : 'bg-pink-100 text-[#EC1C69]'}`}>
-                        {room.status === 'available' ? 'Tersedia' : 'Terisi'}
-                      </span>
-                    </div>
+                    <img src={room.image} alt={room.name} className="w-[76px] h-[70px] rounded-xl object-cover shrink-0" />
                     <div className="flex-1 min-w-0">
                       <h4 className={`text-[13px] font-extrabold truncate ${darkMode ? 'text-white' : 'text-slate-900'}`}>{room.name}</h4>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">{room.specs}</p>
-                      <div className="flex items-center justify-between gap-2 mt-2">
-                        <p className="text-[13px] font-extrabold text-[#EC1C69]">
-                          {formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span>
-                        </p>
-                        <button onClick={() => onBookRoom(room)} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold shrink-0">Kelola</button>
+                      <p className="text-[11px] text-slate-500 truncate">{room.specs}</p>
+                      <div className="flex items-center justify-between mt-1.5">
+                        <p className="text-xs font-extrabold text-[#EC1C69]">{formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span></p>
+                        <button onClick={() => onBookRoom(room)} className="px-2.5 py-1 rounded-lg bg-[#EC1C69] text-white text-[10px] font-bold">Kelola</button>
                       </div>
                     </div>
                   </div>
@@ -1219,21 +1128,12 @@
               </div>
             )}
           </div>
-
-          <div className={`rounded-2xl p-4 border shadow-xs ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-            <h3 className={`text-[13px] font-extrabold mb-3 ${darkMode ? 'text-white' : 'text-slate-900'}`}>Status Kamar Saat Ini</h3>
-            <div className="grid grid-cols-3 divide-x divide-slate-200/80">
-              <div className="pr-2"><p className="text-[10px] text-slate-500 font-medium">Total Unit</p><p className={`text-lg font-extrabold mt-0.5 ${darkMode ? 'text-white' : 'text-slate-900'}`}>{totalUnits}</p></div>
-              <div className="px-3"><p className="text-[10px] text-slate-500 font-medium">Kamar Tersedia</p><p className="text-lg font-extrabold text-emerald-600 mt-0.5">{availableCount}</p></div>
-              <div className="pl-3"><p className="text-[10px] text-slate-500 font-medium">Kamar Terisi</p><p className="text-lg font-extrabold text-[#EC1C69] mt-0.5">{occupiedCount}</p></div>
-            </div>
-          </div>
         </div>
       );
     }
 
     // =========================================================================
-    // TAB 2: KAMAR (DENGAN LAZY PAGINATION AGAR RINGAN UNTUK RATUSAN UNIT)
+    // TAB 2: KAMAR (DENGAN UPLOAD FOTO KAMAR <= 30 KB & LAZY PAGINATION)
     // =========================================================================
     function KamarTab({ owner, property, rooms, guests, setData, darkMode, showToast }) {
       const [search, setSearch] = useState('');
@@ -1243,10 +1143,136 @@
       const [visibleCount, setVisibleCount] = useState(15);
       const [addOpen, setAddOpen] = useState(false);
       const [detailRoom, setDetailRoom] = useState(null);
+      const [detailPhotoIdx, setDetailPhotoIdx] = useState(0);
       const [checkInRoom, setCheckInRoom] = useState(null);
+      const [uploadingPhoto, setUploadingPhoto] = useState(false);
+      const addRoomPhotoRef = useRef(null);
+      const editRoomPhotoRef = useRef(null);
+      const quickPhotoRoomRef = useRef(null);
+      const quickUploadRoomIdRef = useRef(null);
 
-      const [roomForm, setRoomForm] = useState({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam' });
+      const [roomForm, setRoomForm] = useState({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam', photos: [] });
       const [guestCheckInForm, setGuestCheckInForm] = useState({ name: '', phone: '', city: '', checkOutDate: '', username: '', password: '' });
+
+      useEffect(() => {
+        setDetailPhotoIdx(0);
+      }, [detailRoom?.id]);
+
+      const getDefaultRoomImage = (tier) => (tier === 'Mewah' ? IMAGES.roomSuite : tier === 'VIP' ? IMAGES.roomDeluxe : IMAGES.roomStandard);
+
+      // Upload foto cepat langsung dari kartu Daftar Kamar (kompresi otomatis <= 30 KB)
+      const handleQuickUploadRoomPhoto = async (e) => {
+        const files = Array.from(e.target.files || []);
+        const targetRoom = rooms.find((r) => r.id === quickUploadRoomIdRef.current);
+        if (!targetRoom || files.length === 0) {
+          e.target.value = '';
+          return;
+        }
+        const currentPhotos = Array.isArray(targetRoom.photos) ? targetRoom.photos : [];
+        const remaining = 3 - currentPhotos.length;
+        if (remaining <= 0) {
+          showToast('Maksimal 3 foto per kamar. Buka Detail untuk menghapus foto lama.', 'error');
+          e.target.value = '';
+          return;
+        }
+        setUploadingPhoto(true);
+        try {
+          const added = [];
+          const picked = files.slice(0, remaining);
+          for (let i = 0; i < picked.length; i++) {
+            const { dataUrl, sizeKB } = await compressBannerUnder30KB(picked[i]);
+            added.push({ id: generateId('rimg'), dataUrl, sizeKB });
+          }
+          const updatedPhotos = [...currentPhotos, ...added].slice(0, 3);
+          const updatedImage = updatedPhotos[0]?.dataUrl || getDefaultRoomImage(targetRoom.tier);
+          setData((prev) => ({
+            ...prev,
+            rooms: prev.rooms.map((r) => (r.id === targetRoom.id ? { ...r, photos: updatedPhotos, image: updatedImage } : r))
+          }));
+          showToast(`${added.length} foto "${targetRoom.name}" berhasil diunggah & tampil di penyewa!`);
+        } catch (err) {
+          showToast('Gagal mengunggah foto kamar.', 'error');
+        } finally {
+          setUploadingPhoto(false);
+          e.target.value = '';
+        }
+      };
+
+      const handlePickAddRoomPhotos = async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+        const remaining = 3 - (roomForm.photos || []).length;
+        if (remaining <= 0) {
+          showToast('Maksimal 3 foto per kamar.', 'error');
+          e.target.value = '';
+          return;
+        }
+        setUploadingPhoto(true);
+        try {
+          const added = [];
+          const picked = files.slice(0, remaining);
+          for (let i = 0; i < picked.length; i++) {
+            const { dataUrl, sizeKB } = await compressBannerUnder30KB(picked[i]);
+            added.push({ id: generateId('rimg'), dataUrl, sizeKB });
+          }
+          setRoomForm((prev) => ({ ...prev, photos: [...(prev.photos || []), ...added].slice(0, 3) }));
+          showToast(`${added.length} foto kamar dikompresi (≤ 30 KB) & siap disimpan!`);
+        } catch (err) {
+          showToast('Gagal memproses foto kamar.', 'error');
+        } finally {
+          setUploadingPhoto(false);
+          e.target.value = '';
+        }
+      };
+
+      const handleUploadEditRoomPhotos = async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (!detailRoom || files.length === 0) return;
+        const currentPhotos = Array.isArray(detailRoom.photos) ? detailRoom.photos : [];
+        const remaining = 3 - currentPhotos.length;
+        if (remaining <= 0) {
+          showToast('Maksimal 3 foto per kamar. Hapus salah satu foto dulu.', 'error');
+          e.target.value = '';
+          return;
+        }
+        setUploadingPhoto(true);
+        try {
+          const added = [];
+          const picked = files.slice(0, remaining);
+          for (let i = 0; i < picked.length; i++) {
+            const { dataUrl, sizeKB } = await compressBannerUnder30KB(picked[i]);
+            added.push({ id: generateId('rimg'), dataUrl, sizeKB });
+          }
+          const updatedPhotos = [...currentPhotos, ...added].slice(0, 3);
+          const updatedImage = updatedPhotos[0]?.dataUrl || getDefaultRoomImage(detailRoom.tier);
+          setData((prev) => ({
+            ...prev,
+            rooms: prev.rooms.map((r) => (r.id === detailRoom.id ? { ...r, photos: updatedPhotos, image: updatedImage } : r))
+          }));
+          setDetailRoom((prev) => (prev ? { ...prev, photos: updatedPhotos, image: updatedImage } : null));
+          setDetailPhotoIdx(updatedPhotos.length - 1);
+          showToast(`${added.length} foto kamar berhasil diunggah & tersimpan!`);
+        } catch (err) {
+          showToast('Gagal mengunggah foto kamar.', 'error');
+        } finally {
+          setUploadingPhoto(false);
+          e.target.value = '';
+        }
+      };
+
+      const handleRemoveEditRoomPhoto = (photoId) => {
+        if (!detailRoom) return;
+        const currentPhotos = Array.isArray(detailRoom.photos) ? detailRoom.photos : [];
+        const updatedPhotos = currentPhotos.filter((p) => p.id !== photoId);
+        const updatedImage = updatedPhotos[0]?.dataUrl || getDefaultRoomImage(detailRoom.tier);
+        setData((prev) => ({
+          ...prev,
+          rooms: prev.rooms.map((r) => (r.id === detailRoom.id ? { ...r, photos: updatedPhotos, image: updatedImage } : r))
+        }));
+        setDetailRoom((prev) => (prev ? { ...prev, photos: updatedPhotos, image: updatedImage } : null));
+        setDetailPhotoIdx(0);
+        showToast('Foto kamar dihapus.');
+      };
 
       const counts = {
         all: rooms.length,
@@ -1265,6 +1291,7 @@
       const handleAddRoom = (e) => {
         e.preventDefault();
         const facArr = roomForm.facilitiesText.split(',').map((s) => s.trim()).filter(Boolean);
+        const uploadedPhotos = Array.isArray(roomForm.photos) ? roomForm.photos : [];
         const newRoom = {
           id: generateId('room'),
           propertyId: property?.id || '',
@@ -1282,11 +1309,12 @@
           status: 'available',
           guestName: '',
           checkOutLabel: '',
-          image: roomForm.tier === 'Mewah' ? IMAGES.roomSuite : roomForm.tier === 'VIP' ? IMAGES.roomDeluxe : IMAGES.roomStandard
+          photos: uploadedPhotos,
+          image: uploadedPhotos[0]?.dataUrl || getDefaultRoomImage(roomForm.tier)
         };
         setData((prev) => ({ ...prev, rooms: [newRoom, ...prev.rooms] }));
         setAddOpen(false);
-        setRoomForm({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam' });
+        setRoomForm({ name: '', floor: 'Lantai 1', tier: 'Menengah', price: 500000, unit: 'bulan', facilitiesText: 'Kasur, AC, Wi-Fi, Kamar Mandi Dalam', photos: [] });
         showToast(`Kamar "${newRoom.name}" berhasil ditambahkan!`);
       };
 
@@ -1339,6 +1367,7 @@
 
       return (
         <div className="space-y-3.5 relative">
+          <input ref={quickPhotoRoomRef} type="file" accept="image/*" multiple onChange={handleQuickUploadRoomPhoto} className="hidden" />
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Icons.Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1384,9 +1413,29 @@
                 {filteredRooms.slice(0, visibleCount).map((room) => {
                   const isAvailable = room.status === 'available';
                   const isMaint = room.status === 'maintenance';
+                  const photoCount = Array.isArray(room.photos) ? room.photos.length : 0;
+                  const triggerQuickUpload = () => {
+                    if (photoCount >= 3) {
+                      setDetailRoom(room);
+                      return;
+                    }
+                    quickUploadRoomIdRef.current = room.id;
+                    if (quickPhotoRoomRef.current) quickPhotoRoomRef.current.click();
+                  };
                   return (
                     <div key={room.id} className={`rounded-2xl p-3 border shadow-xs flex gap-3 ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200/80'}`}>
-                      <img src={room.image} alt={room.name} className="w-[84px] h-[100px] rounded-xl object-cover shrink-0" />
+                      <div className="relative w-[84px] h-[104px] rounded-xl overflow-hidden shrink-0 bg-slate-100">
+                        <img src={room.image} alt={room.name} onClick={() => setDetailRoom(room)} className="w-full h-full object-cover cursor-pointer" />
+                        <button
+                          type="button"
+                          disabled={uploadingPhoto}
+                          onClick={triggerQuickUpload}
+                          className="absolute inset-x-0 bottom-0 py-1 bg-slate-900/70 hover:bg-[#EC1C69] text-white text-[9px] font-extrabold flex items-center justify-center gap-1 transition"
+                        >
+                          <Icons.Camera className="w-3 h-3" />
+                          {photoCount > 0 ? `Foto (${photoCount}/3)` : 'Upload Foto'}
+                        </button>
+                      </div>
                       <div className="flex-1 min-w-0 flex flex-col justify-between">
                         <div>
                           <div className="flex items-start justify-between gap-1.5">
@@ -1399,9 +1448,17 @@
                           <p className="text-[13px] font-extrabold text-[#EC1C69] mt-1">{formatIDR(room.price)}<span className="text-[10px] font-medium text-slate-500"> / {room.unit || 'bulan'}</span></p>
                           <p className="text-[11px] text-slate-600 truncate mt-0.5">{isAvailable ? 'Kosong (Siap Check-In)' : `Penghuni: ${room.guestName || 'Terisi'}`}</p>
                         </div>
-                        <div className="flex items-center justify-end gap-2 mt-2">
-                          <button onClick={() => setDetailRoom(room)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold">Detail</button>
-                          <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-3 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">{isAvailable ? 'Check-In' : 'Kelola'}</button>
+                        <div className="flex items-center justify-end gap-1.5 mt-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={uploadingPhoto}
+                            onClick={triggerQuickUpload}
+                            className="px-2.5 py-1.5 rounded-lg bg-pink-50 border border-pink-200 text-[#EC1C69] text-[10px] font-extrabold flex items-center gap-1"
+                          >
+                            <Icons.Camera className="w-3 h-3" /> {photoCount > 0 ? `Foto (${photoCount}/3)` : '+ Foto'}
+                          </button>
+                          <button onClick={() => setDetailRoom(room)} className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px] font-bold">Detail</button>
+                          <button onClick={() => (isAvailable ? setCheckInRoom(room) : setDetailRoom(room))} className="px-2.5 py-1.5 rounded-lg bg-[#EC1C69] text-white text-[11px] font-bold">{isAvailable ? 'Check-In' : 'Kelola'}</button>
                         </div>
                       </div>
                     </div>
@@ -1425,6 +1482,37 @@
 
           <BottomSheetModal open={addOpen} onClose={() => setAddOpen(false)} title="Tambah Kamar Baru" darkMode={darkMode}>
             <form onSubmit={handleAddRoom} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold mb-1.5">Foto Kamar & Fasilitas (Maks. 3 Foto, Otomatis ≤ 30 KB)</label>
+                <input ref={addRoomPhotoRef} type="file" accept="image/*" multiple onChange={handlePickAddRoomPhotos} className="hidden" />
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || (roomForm.photos || []).length >= 3}
+                  onClick={() => addRoomPhotoRef.current && addRoomPhotoRef.current.click()}
+                  className="w-full py-2.5 rounded-xl border-2 border-dashed border-pink-300 bg-pink-50/50 hover:bg-pink-50 text-[#EC1C69] text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Icons.Camera className="w-4 h-4" />
+                  {uploadingPhoto ? 'Mengompresi foto...' : `Upload Foto Kamar (${(roomForm.photos || []).length}/3)`}
+                </button>
+                {(roomForm.photos || []).length > 0 && (
+                  <div className="grid grid-cols-3 gap-2 mt-2">
+                    {roomForm.photos.map((p, idx) => (
+                      <div key={p.id || idx} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+                        <img src={p.dataUrl} alt={`Foto ${idx + 1}`} className="w-full h-20 object-cover" />
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/60 text-white text-[9px] font-bold">{p.sizeKB || '<30'} KB</span>
+                        <button
+                          type="button"
+                          onClick={() => setRoomForm((prev) => ({ ...prev, photos: (prev.photos || []).filter((item) => item.id !== p.id) }))}
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center"
+                          aria-label="Hapus foto"
+                        >
+                          <Icons.X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div><label className="block text-xs font-bold mb-1">Nama / Nomor Kamar *</label><input required value={roomForm.name} onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })} placeholder="cth: Kamar 101 - Deluxe" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div><label className="block text-xs font-bold mb-1">Kelas</label><select value={roomForm.tier} onChange={(e) => setRoomForm({ ...roomForm, tier: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="Menengah">Menengah</option><option value="VIP">VIP</option><option value="Mewah">Mewah</option></select></div>
@@ -1435,7 +1523,7 @@
                 <div><label className="block text-xs font-bold mb-1">Satuan</label><select value={roomForm.unit} onChange={(e) => setRoomForm({ ...roomForm, unit: e.target.value })} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 bg-white"><option value="bulan">/ bulan</option><option value="malam">/ malam</option></select></div>
               </div>
               <div><label className="block text-xs font-bold mb-1">Fasilitas (pisahkan koma)</label><input value={roomForm.facilitiesText} onChange={(e) => setRoomForm({ ...roomForm, facilitiesText: e.target.value })} className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-800" /></div>
-              <button type="submit" className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Simpan Kamar</button>
+              <button type="submit" disabled={uploadingPhoto} className="w-full py-3 rounded-xl bg-[#EC1C69] text-white font-bold text-xs disabled:opacity-50">Simpan Kamar</button>
             </form>
           </BottomSheetModal>
 
@@ -1459,26 +1547,75 @@
           </BottomSheetModal>
 
           <BottomSheetModal open={!!detailRoom} onClose={() => setDetailRoom(null)} title={detailRoom?.name || 'Detail Kamar'} darkMode={darkMode}>
-            {detailRoom && (
-              <div className="space-y-3">
-                <img src={detailRoom.image} alt={detailRoom.name} className="w-full h-36 rounded-2xl object-cover" />
-                <div className="flex items-center justify-between">
-                  <span className="px-2.5 py-1 rounded-full bg-pink-50 text-[#EC1C69] text-xs font-bold">Kelas {detailRoom.tier}</span>
-                  <span className="text-base font-extrabold text-[#EC1C69]">{formatIDR(detailRoom.price)} / {detailRoom.unit || 'bulan'}</span>
-                </div>
-                <p className="text-xs text-slate-600">{detailRoom.specs}</p>
-                <div className="flex gap-2">
-                  {detailRoom.status === 'occupied' ? (
-                    <button onClick={() => handleCheckoutRoom(detailRoom)} className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-white font-bold text-xs">Selesaikan / Check-Out</button>
-                  ) : (
-                    <button onClick={() => { const t = detailRoom; setDetailRoom(null); setCheckInRoom(t); }} className="flex-1 py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Check-In Tamu</button>
+            {detailRoom && (() => {
+              const roomPhotos = Array.isArray(detailRoom.photos) && detailRoom.photos.length > 0 ? detailRoom.photos : [];
+              const activePhotoSrc = roomPhotos[detailPhotoIdx]?.dataUrl || detailRoom.image;
+              const facList = Array.isArray(detailRoom.facilities) && detailRoom.facilities.length > 0
+                ? detailRoom.facilities
+                : (detailRoom.specs || '').split('•').map((s) => s.trim()).filter(Boolean);
+              return (
+                <div className="space-y-3">
+                  <div className="relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
+                    <img src={activePhotoSrc} alt={detailRoom.name} className="w-full h-44 object-cover" />
+                    <input ref={editRoomPhotoRef} type="file" accept="image/*" multiple onChange={handleUploadEditRoomPhotos} className="hidden" />
+                    <button
+                      type="button"
+                      disabled={uploadingPhoto || roomPhotos.length >= 3}
+                      onClick={() => editRoomPhotoRef.current && editRoomPhotoRef.current.click()}
+                      className="absolute top-2.5 right-2.5 px-2.5 py-1.5 rounded-xl bg-white/95 hover:bg-pink-50 text-[#EC1C69] text-[10px] font-extrabold shadow-md border border-pink-100 flex items-center gap-1 disabled:opacity-60"
+                    >
+                      <Icons.Camera className="w-3.5 h-3.5" />
+                      {uploadingPhoto ? 'Mengompresi...' : `Upload Foto (${roomPhotos.length}/3)`}
+                    </button>
+                  </div>
+
+                  {roomPhotos.length > 0 && (
+                    <div className="grid grid-cols-3 gap-2">
+                      {roomPhotos.map((p, idx) => (
+                        <div key={p.id || idx} className={`relative rounded-xl overflow-hidden border-2 ${idx === detailPhotoIdx ? 'border-[#EC1C69]' : 'border-slate-200'}`}>
+                          <img src={p.dataUrl} alt={`Foto ${idx + 1}`} onClick={() => setDetailPhotoIdx(idx)} className="w-full h-16 object-cover cursor-pointer" />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveEditRoomPhoto(p.id)}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow"
+                            aria-label="Hapus foto kamar"
+                          >
+                            <Icons.Trash className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                  <button onClick={() => { setData((prev) => ({ ...prev, rooms: prev.rooms.map((r) => r.id === detailRoom.id ? { ...r, status: r.status === 'maintenance' ? 'available' : 'maintenance' } : r) })); setDetailRoom(null); showToast('Status perawatan diperbarui.'); }} className="px-3.5 py-2.5 rounded-xl bg-amber-50 text-amber-700 font-bold text-xs border border-amber-200">
-                    {detailRoom.status === 'maintenance' ? 'Selesai Servis' : 'Tandai Servis'}
-                  </button>
+
+                  <div className="flex items-center justify-between">
+                    <span className="px-2.5 py-1 rounded-full bg-pink-50 text-[#EC1C69] text-xs font-bold">Kelas {detailRoom.tier} • {detailRoom.floor}</span>
+                    <span className="text-base font-extrabold text-[#EC1C69]">{formatIDR(detailRoom.price)} / {detailRoom.unit || 'bulan'}</span>
+                  </div>
+
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-500 mb-1.5">Fasilitas di Dalam Kamar:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {facList.map((f, idx) => (
+                        <span key={idx} className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                          {f}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2 pt-1">
+                    {detailRoom.status === 'occupied' ? (
+                      <button onClick={() => handleCheckoutRoom(detailRoom)} className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-white font-bold text-xs">Selesaikan / Check-Out</button>
+                    ) : (
+                      <button onClick={() => { const t = detailRoom; setDetailRoom(null); setCheckInRoom(t); }} className="flex-1 py-2.5 rounded-xl bg-[#EC1C69] text-white font-bold text-xs">Check-In Tamu</button>
+                    )}
+                    <button onClick={() => { setData((prev) => ({ ...prev, rooms: prev.rooms.map((r) => r.id === detailRoom.id ? { ...r, status: r.status === 'maintenance' ? 'available' : 'maintenance' } : r) })); setDetailRoom(null); showToast('Status perawatan diperbarui.'); }} className="px-3.5 py-2.5 rounded-xl bg-amber-50 text-amber-700 font-bold text-xs border border-amber-200">
+                      {detailRoom.status === 'maintenance' ? 'Selesai Servis' : 'Tandai Servis'}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </BottomSheetModal>
         </div>
       );
@@ -2055,7 +2192,7 @@
     }
 
     // =========================================================================
-    // DASHBOARD ANAK KOS / PENYEWA (MENAMPILKAN BANNER SLIDE OTOMATIS OWNER)
+    // DASHBOARD ANAK KOS / PENYEWA (BANNER SLIDE + GALERI FOTO & FASILITAS KAMAR)
     // =========================================================================
     function TenantDashboard({ tenant, data, banners, setData, toast, showToast, onLogout }) {
       const myRoom = data.rooms.find((r) => r.id === tenant.roomId);
@@ -2072,7 +2209,12 @@
       const [payOpen, setPayOpen] = useState(false);
       const [proofNote, setProofNote] = useState('');
       const [complaintText, setComplaintText] = useState('');
+      const [roomPhotoIdx, setRoomPhotoIdx] = useState(0);
       const daysLeft = calcDaysLeft(tenant.contractEndDate);
+      const myRoomPhotos = Array.isArray(myRoom?.photos) && myRoom.photos.length > 0 ? myRoom.photos : [];
+      const myRoomFacilities = Array.isArray(myRoom?.facilities) && myRoom.facilities.length > 0
+        ? myRoom.facilities
+        : (myRoom?.specs || '').split('•').map((s) => s.trim()).filter(Boolean);
 
       const handlePaySubmit = (e) => {
         e.preventDefault();
@@ -2126,14 +2268,62 @@
             {/* BANNER FOTO KONTRAKAN (SLIDE OTOMATIS DARI PEMILIK) */}
             <PropertyBannerCarousel banners={banners} title={propertyTitle} editable={false} />
 
+            {/* KARTU INFO KAMAR, GALERI FOTO KAMAR & FASILITAS UNTUK PENYEWA */}
             <div className="relative rounded-2xl border-[1.8px] border-[#EC1C69] bg-white p-4 shadow-sm overflow-hidden">
               <EmeraldRibbonOverlay />
-              <div className="relative z-10 space-y-2.5">
+              <div className="relative z-10 space-y-3">
                 <div>
                   <p className="text-[11px] font-semibold text-slate-500">Halo, {tenant.name}!</p>
                   <h2 className="text-base font-extrabold text-slate-900">{myRoom?.name || tenant.roomLabel || 'Kamar Anda'}</h2>
                   <p className="text-xs text-[#EC1C69] font-extrabold mt-0.5">{formatIDR(myRoom?.price || 0)} / {myRoom?.unit || 'bulan'}</p>
                 </div>
+
+                {/* Galeri Foto Kamar yang Diupload Pemilik */}
+                {(myRoomPhotos.length > 0 || myRoom?.image) && (
+                  <div className="space-y-2">
+                    <div className="relative rounded-xl overflow-hidden border border-pink-100 bg-slate-50">
+                      <img
+                        src={myRoomPhotos[roomPhotoIdx]?.dataUrl || myRoom?.image}
+                        alt={myRoom?.name || 'Foto Kamar'}
+                        className="w-full h-40 object-cover"
+                      />
+                      {myRoom?.tier && (
+                        <span className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full bg-white/95 text-[#EC1C69] text-[10px] font-extrabold shadow-xs">
+                          Kelas {myRoom.tier} {myRoom.floor ? `• ${myRoom.floor}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    {myRoomPhotos.length > 1 && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {myRoomPhotos.map((p, idx) => (
+                          <button
+                            key={p.id || idx}
+                            type="button"
+                            onClick={() => setRoomPhotoIdx(idx)}
+                            className={`rounded-lg overflow-hidden border-2 ${idx === roomPhotoIdx ? 'border-[#EC1C69]' : 'border-slate-200'}`}
+                          >
+                            <img src={p.dataUrl} alt={`Foto kamar ${idx + 1}`} className="w-full h-14 object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Daftar Fasilitas di Dalam Kamar */}
+                {myRoomFacilities.length > 0 && (
+                  <div>
+                    <p className="text-[10px] font-bold text-slate-500 mb-1.5">Fasilitas di Dalam Kamar:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {myRoomFacilities.map((fac, idx) => (
+                        <span key={idx} className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                          {fac}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-100">
                     <p className="text-[10px] font-bold text-emerald-700 flex items-center gap-1"><Icons.Clock className="w-3 h-3" /> Lama Tinggal</p>
@@ -2231,12 +2421,10 @@
       const targetBannerOwnerId = currentUser?.role === 'owner' ? currentUser.id : currentUser?.role === 'tenant' ? currentUser.ownerId : null;
       const [ownerBanners, setOwnerBanners] = useState(() => loadLocalBanners(targetBannerOwnerId));
 
-      // Muat banner lokal saat user/owner berubah
       useEffect(() => {
         setOwnerBanners(loadLocalBanners(targetBannerOwnerId));
       }, [targetBannerOwnerId]);
 
-      // Smart Delta-Sync: cek updated_at saja (~150 byte) dan hanya unduh jika ada perubahan
       const pullFromCloud = async (force = false) => {
         try {
           const cfg = data.supabaseConfig?.url ? data.supabaseConfig : DEFAULT_SUPABASE_CONFIG;
@@ -2309,7 +2497,6 @@
         }
       };
 
-      // Simpan banner terpisah per owner (owner_banners_<ownerId>) agar database utama tetap ringan
       const handleSaveOwnerBanners = async (newList) => {
         if (!currentUser || currentUser.role !== 'owner') return;
         const trimmed = (newList || []).slice(0, MAX_BANNERS_PER_OWNER);
@@ -2338,7 +2525,6 @@
         } catch (e) { console.error(e); }
       }, [currentUserId]);
 
-      // Debounced Write (1,2 detik): menggabungkan perubahan cepat jadi 1 kali kirim ke Supabase
       useEffect(() => {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) { console.error(e); }
         if (dirtyRef.current) {
@@ -2364,7 +2550,6 @@
         }
       }, [data]);
 
-      // Tanpa polling 5 detik berulang! Hanya sinkron saat buka, saat kembali ke tab (>15s), atau saat ada sinyal BroadcastChannel
       useEffect(() => {
         pullFromCloud(false);
         const onVisibility = () => {
